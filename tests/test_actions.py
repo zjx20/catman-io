@@ -110,6 +110,9 @@ def test_volume_and_stop():
     assert abs(c.speaker.volume - 0.8) < 1e-9
     r = reg.run(Intent("volume.set", {"percent": 30}), rules.intents["volume.set"], c)
     assert r.say == "音量30%。" and abs(c.speaker.volume - 0.3) < 1e-9
+    r = reg.run(Intent("volume.set"), rules.intents["volume.set"], c)  # LLM 层可能给出没有 percent 的意图
+    assert r.say == "調到幾多呀？" and r.ask == "percent" and r.followup
+    assert abs(c.speaker.volume - 0.3) < 1e-9
     assert (
         reg.run(Intent("volume.mute"), rules.intents["volume.mute"], c).say is None
         and c.speaker.volume == 0.0
@@ -118,6 +121,18 @@ def test_volume_and_stop():
     assert r.say is None and c.speaker.stopped == 1 and c.brain.cancelled == 1
     c.speaker = None
     assert not reg.run(Intent("volume.up"), rules.intents["volume.up"], c).ok
+
+
+def test_say_template_does_not_replace_a_question():
+    """意图的 say 模板只替换"做完了"的那句话；动作追问时，反问原样念出。"""
+    reg = default_registry()
+    c = ctx()
+    spec = IntentSpec(
+        "timer.set", slots={"duration": "duration"}, action="builtin.timer", say="好，{duration}秒後叫你"
+    )
+    r = reg.run(Intent("timer.set"), spec, c)
+    assert r.say == "要計幾耐呀？" and r.ask == "duration" and r.ok and not c.timers.pending()
+    assert reg.run(Intent("timer.set", {"duration": 600}), spec, c).say == "好，600秒後叫你"
 
 
 def test_render_templates(monkeypatch):

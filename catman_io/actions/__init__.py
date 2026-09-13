@@ -85,7 +85,9 @@ class ActionRegistry:
             result = http_action(action, intent, ctx)
         else:
             return ActionResult(ok=False, error=f"bad action spec for {intent.name}: {action!r}")
-        if say_template and result.ok:
+        # say 模板描述的是"做完了"：追问（ask）时动作还没做，那句反问必须原样念出，
+        # 否则用户听到的是一句不成立的完成语，而 responder 仍在等这个槽位
+        if say_template and result.ok and not result.ask:
             from .http import render
 
             result.say = render(say_template, {**intent.slots, "text": intent.raw or "", "r": result.data})

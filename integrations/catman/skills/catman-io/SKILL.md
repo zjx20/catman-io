@@ -75,6 +75,8 @@ intents:
 - 内置动作：`builtin.time`、`builtin.date`、`builtin.timer`、`builtin.timer_cancel`、`builtin.volume_up`、
   `builtin.volume_down`、`builtin.volume_set`、`builtin.mute`、`builtin.stop`、`builtin.repeat`、`builtin.help`、
   `builtin.weather`。
+- `say` 是动作成功后要念的话，会替换动作自己的回复；可用 `{槽位}`、`{槽位|默认}`、`{r.响应字段}`。
+  动作缺槽位追问时（如 `builtin.timer` 没时长会问「要計幾耐呀？」）不套 `say`，反问原样念出，答上来后才念 `say`。
 - 一个意图新增时，LLM 层会自动拿到对应的工具，不用另外配置。
 
 ## 注意

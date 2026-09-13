@@ -145,6 +145,36 @@ def test_asked_slot_is_filled_by_the_next_utterance(tmp_path):
     assert spoken == [NO_BRAIN_PHRASE] and not ctx.timers.pending() and "pending" not in ctx.state
 
 
+def test_question_survives_site_say_template_and_slot_is_filled(tmp_path):
+    """现场规则给会追问的意图加了 say：追问那句仍是反问，答上来之后才念模板。"""
+    site = tmp_path / "intent" / "rules" / "site.yaml"
+    site.parent.mkdir(parents=True)
+    site.write_text(
+        "intents:\n"
+        "  - name: timer.set\n"
+        "    slots: {duration: duration}\n"
+        "    patterns: ['^{polite}set個timer{tail}$', '^{polite}計時{duration}{tail}$']\n"
+        "    action: builtin.timer\n"
+        "    say: '收到，{duration}秒'\n",
+        encoding="utf-8",
+    )
+    r, ctx = make(tmp_path)
+    turn, spoken, resp = run(r, "set個timer")
+    assert spoken == ["要計幾耐呀？"] and resp.followup and turn.info["ask"] == "duration"
+    turn, spoken, resp = run(r, "三十秒")
+    assert spoken == ["收到，30秒"] and turn.info["tier"] == "followup"
+    assert ctx.timers.pending()[0].seconds == 30
+
+
+def test_llm_intent_without_percent_asks_and_fills(tmp_path):
+    r, ctx = make(tmp_path, llm=FakeLLM(Intent("volume.set", {}, 0.8, "llm", None, "raw")))
+    turn, spoken, resp = run(r, "聲音調一調")
+    assert spoken == ["調到幾多呀？"] and resp.followup and ctx.state["pending"]["slot"] == "percent"
+    turn, spoken, resp = run(r, "三成")
+    assert spoken == ["音量30%。"] and turn.info["tier"] == "followup"
+    assert turn.info["slots"] == {"percent": 30}
+
+
 def test_llm_intent_and_candidate_case(tmp_path):
     r, ctx = make(tmp_path, llm=FakeLLM(Intent("volume.set", {"percent": 30}, 0.8, "llm", None, "raw")))
     turn, spoken, resp = run(r, "聲音調去三成")

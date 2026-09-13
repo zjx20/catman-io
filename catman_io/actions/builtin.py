@@ -127,7 +127,7 @@ def act_volume_down(intent: Intent, ctx: ActionContext) -> ActionResult:
 def act_volume_set(intent: Intent, ctx: ActionContext) -> ActionResult:
     p = intent.slots.get("percent")
     if p is None:
-        return ActionResult(say="調到幾多呀？", followup=True)
+        return ActionResult(say="調到幾多呀？", followup=True, ask="percent")
     p = int(p)
     return _volume(ctx, max(0.05, p / 100.0), f"音量{p}%。")
 
