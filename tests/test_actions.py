@@ -124,15 +124,49 @@ def test_volume_and_stop():
 
 
 def test_say_template_does_not_replace_a_question():
-    """意图的 say 模板只替换"做完了"的那句话；动作追问时，反问原样念出。"""
+    """意图的 say 模板只替换"做完了"的那句话；追问时反问原样念出（没写 ask 就是类型的默认问法）。"""
     reg = default_registry()
     c = ctx()
     spec = IntentSpec(
         "timer.set", slots={"duration": "duration"}, action="builtin.timer", say="好，{duration}秒後叫你"
     )
     r = reg.run(Intent("timer.set"), spec, c)
-    assert r.say == "要計幾耐呀？" and r.ask == "duration" and r.ok and not c.timers.pending()
+    assert r.say == "幾耐呀？" and r.ask == "duration" and r.ok and r.followup and not c.timers.pending()
     assert reg.run(Intent("timer.set", {"duration": 600}), spec, c).say == "好，600秒後叫你"
+
+
+def test_registry_asks_for_missing_required_slots_in_order():
+    """必填槽位缺了由注册表追问，不执行动作；http 技能也因此能追问。"""
+    calls = []
+
+    def fake_http(method, url, headers, body, timeout):
+        calls.append(url)
+        return 200, b'{"ok": true}'
+
+    reg = default_registry()
+    c = ctx(http=fake_http)
+    spec = IntentSpec(
+        "light.dim",
+        slots={"room": "room", "percent": "percent", "date": "date?"},
+        action={"type": "http", "url": "http://x/{room}/{percent}"},
+        ask={"percent": "調到幾多光呀？"},
+    )
+    r = reg.run(Intent("light.dim"), spec, c)
+    assert r.say == "邊間房呀？" and r.ask == "room" and r.followup and r.ok and calls == []
+    r = reg.run(Intent("light.dim", {"room": "客廳"}), spec, c)
+    assert r.say == "調到幾多光呀？" and r.ask == "percent" and calls == []
+    r = reg.run(Intent("light.dim", {"room": "客廳", "percent": 30}), spec, c)  # date 可选，不问
+    assert r.ok and r.ask is None and calls == ["http://x/客廳/30"]
+
+
+def test_builtin_action_without_declared_slot_fails_loudly():
+    """规则没把必填槽位声明进 slots：注册表不会追问，动作要报错而不是崩。"""
+    reg = default_registry()
+    c = ctx()
+    r = reg.run(Intent("timer.set"), IntentSpec("timer.set", action="builtin.timer"), c)
+    assert not r.ok and r.ask is None and "slot duration missing" in r.error and "規則" in r.say
+    r = reg.run(Intent("timer.set", {"duration": 0}), IntentSpec("timer.set", action="builtin.timer"), c)
+    assert not r.ok and "not positive" in r.error and not c.timers.pending()
 
 
 def test_render_templates(monkeypatch):

@@ -95,6 +95,102 @@ def test_rule_errors_are_specific():
     assert any("empty string" in e for e in errors) and any("not anchored" in w for w in warnings)
 
 
+def test_ask_field_is_parsed_and_validated(builtin):
+    assert builtin.intents["timer.set"].ask == {"duration": "要計幾耐呀？"}
+    with pytest.raises(RuleError, match="undeclared"):
+        RuleSet.from_docs([("x", {"intents": [{"name": "a", "patterns": ["^x$"], "ask": {"n": "幾多"}}]})])
+    with pytest.raises(RuleError, match="ask must map"):
+        item = {"name": "a", "slots": {"n": "number"}, "patterns": ["^x$"], "ask": {"n": 1}}
+        RuleSet.from_docs([("x", {"intents": [item]})])
+
+
+def test_missing_slot_and_its_question():
+    rs = RuleSet.from_docs(
+        [
+            (
+                "x",
+                {
+                    "intents": [
+                        {
+                            "name": "alarm.set",
+                            "slots": {"time": "time", "date": "date?", "room": "room"},
+                            "patterns": ["^叫醒$"],
+                            "ask": {"room": "邊間房叫呀？"},
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    spec = rs.intents["alarm.set"]
+    # 按声明顺序问第一个缺的必填槽位；可选的 date 不问
+    assert spec.missing({}) == "time" and spec.ask_for("time") == "幾點呀？"
+    assert spec.missing({"time": {"hour": 7, "minute": 0, "period": None}}) == "room"
+    assert spec.ask_for("room") == "邊間房叫呀？"
+    assert spec.missing({"time": {"hour": 7, "minute": 0, "period": None}, "room": "客廳"}) is None
+    assert spec.missing({"time": None, "room": "客廳"}) == "time"
+
+
+def test_lint_warns_about_undeclared_slot():
+    item = {"name": "a", "patterns": ["^等{duration}$"], "examples": ["等十分鐘"]}
+    rs = RuleSet.from_docs([("x", {"intents": [item]})])
+    assert rs.match("等十分鐘").slots == {"duration": 600}  # 槽位名就是类型名，能用
+    errors, warnings = rs.lint()
+    assert errors == [] and warnings == ["a#0: slot {duration} is not declared in slots"]
+
+
+def test_fill_finds_asked_slot_and_the_rest(builtin):
+    rs = RuleSet.from_docs(
+        [
+            (
+                "x",
+                {
+                    "intents": [
+                        {
+                            "name": "alarm.set",
+                            "slots": {"date": "date?", "time": "time", "n": "number?"},
+                            "patterns": ["^叫醒$"],
+                        },
+                        {
+                            "name": "note",
+                            "slots": {"note": "text", "duration": "duration", "percent": "percent?"},
+                            "patterns": ["^記住$"],
+                        },
+                    ]
+                },
+            )
+        ]
+    )
+    alarm, note = rs.intents["alarm.set"], rs.intents["note"]
+    import datetime as dt
+
+    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    assert rs.fill(alarm, "聽日", asked="date") == {"date": tomorrow}
+    # 一句答两个；「七點半」里的「七」「半」不会再被 number 拿走
+    got = rs.fill(alarm, "聽日朝早七點半", asked="date")
+    assert got == {"date": tomorrow, "time": {"hour": 7, "minute": 30, "period": "am"}}
+    # 问 time 答了 date：也算有收获
+    assert rs.fill(alarm, "聽日", asked="time") == {"date": tomorrow}
+    # 已经有的不再找；解析失败的不算（「三十點」不是时间，但里面的「三十」够填可选的 n）
+    got = rs.fill(alarm, "聽日七點", asked="time", have={"date": tomorrow})
+    assert got == {"time": {"hour": 7, "minute": 0, "period": None}}
+    assert rs.fill(alarm, "三十點", asked="time") == {"n": 30}
+    assert rs.fill(alarm, "唔知呀", asked="time") == {}
+    # 不要求整句都是答案
+    assert rs.fill(builtin.intents["timer.set"], "大概三十分鐘啦", asked="duration") == {"duration": 1800}
+    # 自由文本只在被问到时取，取整句；没被问到时不会从「十分鐘」里捞走一个字
+    assert rs.fill(note, "十分鐘", asked="duration") == {"duration": 600}
+    assert rs.fill(note, "買牛奶", asked="note") == {"note": "買牛奶"}
+    assert rs.fill(note, "十分鐘後買牛奶", asked="note") == {"note": "十分鐘後買牛奶"}
+    # percent 被问到时可以只答数字，没被问到时要带单位
+    assert rs.fill(note, "五十", asked="percent") == {"percent": 50}
+    assert rs.fill(note, "五十", asked="duration") == {}
+    assert rs.fill(note, "五十%", asked="duration") == {"percent": 50}
+    # 动作追问了一个没声明的槽位：名字就是类型名也能填
+    spec = rs.intents["alarm.set"]
+    assert rs.fill(spec, "十分鐘", asked="duration") == {"duration": 600}
+
+
 def test_tools_from_rules(builtin):
     tools = builtin.tools()
     names = {t["function"]["name"] for t in tools}

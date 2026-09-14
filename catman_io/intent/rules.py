@@ -3,6 +3,9 @@
 模式写在归一化后的文本上（见 ``normalize.py``）：无标点、小写、香港繁体。``{duration}`` 这类占位展开成
 命名组，值交给对应槽位解析器得到规范值；``{tail}`` / ``{polite}`` 是常用的语气词 / 客气话宏（非捕获）。
 每个意图的 ``examples`` 既是文档也是 lint 用的自检：每一句都必须命中本意图。
+
+``slots`` 里不带 ``?`` 的槽位是必填：命中了但没带上，动作层（``ActionRegistry``）先按 ``ask`` 里的话追问，
+用户答的那句由 ``RuleSet.fill`` 解析——被问的槽位之外，其它还缺的也顺带填上。
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import yaml
 
 from . import Intent
 from .normalize import normalize, to_hk
-from .slots import SlotType, slot_types
+from .slots import ASK, SlotType, slot_types
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +44,7 @@ class IntentSpec:
     patterns: tuple[str, ...] = ()
     action: Any = None  # "builtin.time" 这类名字，或 {type: http, ...}
     say: str | None = None
+    ask: dict[str, str] = field(default_factory=dict)  # 槽位名 → 缺了它时的追问语；没写就按类型给一句
     followup: bool = False
     priority: int = 0
     source: str = ""
@@ -50,6 +54,16 @@ class IntentSpec:
 
     def slot_optional(self, slot: str) -> bool:
         return self.slots.get(slot, "").endswith("?")
+
+    def missing(self, slots: dict[str, Any]) -> str | None:
+        """第一个还没有值的必填槽位（按声明顺序），都齐了就是 None。"""
+        for slot in self.slots:
+            if not self.slot_optional(slot) and slots.get(slot) is None:
+                return slot
+        return None
+
+    def ask_for(self, slot: str) -> str:
+        return self.ask.get(slot) or ASK.get(self.slot_type(slot), "係乜嘢呀？")
 
 
 @dataclass(frozen=True)
@@ -141,6 +155,54 @@ class RuleSet:
         hits = self.match_all(text, normalized=normalized)
         return hits[0] if hits else None
 
+    def fill(
+        self,
+        spec: IntentSpec,
+        text: str,
+        *,
+        asked: str,
+        have: dict[str, Any] | None = None,
+        normalized: bool = False,
+    ) -> dict[str, Any]:
+        """追问了 ``asked`` 之后用户答的那句：找被问的槽位，顺带也找其它还缺的（「邊日呀？」→「聽日七點半」
+        把 date 和 time 一起填上）。返回新填上的槽位；空 = 这句不像是在回答。
+
+        只用槽位类型的模式片段在句子里搜索，不要求整句都是它；同一段文字只给一个槽位，长的优先
+        （「十分鐘」给 duration，不把「十」给 number），被问的优先。自由文本类型只在被问到时取、取整句。"""
+        t = text if normalized else normalize(text)
+        have = have or {}
+        names = list(spec.slots)
+        if asked not in names:  # 动作可以追问一个没声明的槽位，只要它的名字就是类型名
+            names.append(asked)
+        cands: list[tuple[tuple[int, bool, int, str], Any, int]] = []  # (排序键, 值, 终点)
+        for slot in names:
+            if have.get(slot) is not None:
+                continue
+            st = self.types.get(spec.slot_type(slot))
+            if st is None:
+                continue
+            if slot == asked:
+                pattern = st.answer or st.pattern
+            elif st.freeform:
+                continue
+            else:
+                pattern = st.pattern
+            for m in re.finditer(pattern, t):
+                if not m.group(0):
+                    continue
+                value = st.parse(m.group(0))
+                if value is not None:
+                    cands.append(((m.start() - m.end(), slot != asked, m.start(), slot), value, m.end()))
+        cands.sort(key=lambda c: c[0])
+        out: dict[str, Any] = {}
+        taken: list[tuple[int, int]] = []
+        for (_, _, start, slot), value, end in cands:
+            if slot in out or any(start < e and s < end for s, e in taken):
+                continue
+            out[slot] = value
+            taken.append((start, end))
+        return out
+
     # ---- 检查 ----
 
     def lint(self) -> tuple[list[str], list[str]]:
@@ -166,6 +228,10 @@ class RuleSet:
         for rule in self.rules:
             if rule.regex.search(""):
                 errors.append(f"{rule.id}: pattern matches the empty string")
+            spec = self.intents[rule.intent]
+            for slot in rule.slots:
+                if slot not in spec.slots:  # 能匹配（槽位名就是类型名），但 LLM 层拿不到它、缺了也不会追问
+                    warnings.append(f"{rule.id}: slot {{{slot}}} is not declared in slots")
         return errors, warnings
 
     # ---- 给 LLM 的工具定义 ----
@@ -217,6 +283,7 @@ def _parse_spec(item: Any, *, source: str) -> IntentSpec:
         "patterns",
         "action",
         "say",
+        "ask",
         "followup",
         "priority",
     }
@@ -226,6 +293,12 @@ def _parse_spec(item: Any, *, source: str) -> IntentSpec:
     slots = item.get("slots") or {}
     if not isinstance(slots, dict) or not all(isinstance(v, str) for v in slots.values()):
         raise RuleError(f"{source} ({item['name']}): slots must map slot name → type name")
+    ask = item.get("ask") or {}
+    if not isinstance(ask, dict) or not all(isinstance(v, str) and v.strip() for v in ask.values()):
+        raise RuleError(f"{source} ({item['name']}): ask must map slot name → question")
+    undeclared = set(ask) - set(slots)
+    if undeclared:
+        raise RuleError(f"{source} ({item['name']}): ask for undeclared slots {sorted(undeclared)}")
     return IntentSpec(
         name=str(item["name"]),
         description=str(item.get("description") or ""),
@@ -235,6 +308,7 @@ def _parse_spec(item: Any, *, source: str) -> IntentSpec:
         patterns=tuple(to_hk(str(x)) for x in item.get("patterns") or []),
         action=item.get("action"),
         say=item.get("say"),
+        ask={str(k): v for k, v in ask.items()},
         followup=bool(item.get("followup", False)),
         priority=int(item.get("priority", 0)),
         source=source,

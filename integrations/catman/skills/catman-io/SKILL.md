@@ -54,7 +54,8 @@ version: 1
 intents:
   - name: timer.set              # 意图名；和 builtin 同名即覆盖
     description: 設定倒數計時     # 也是给 LLM 层看的工具说明
-    slots: {duration: duration}   # 槽位名: 类型；类型带 ? 表示可选，如 {date: "date?"}
+    slots: {duration: duration}   # 槽位名: 类型；类型带 ? 表示可选，如 {date: "date?"}；不带 ? 的缺了会追问
+    ask: {duration: 要計幾耐呀？}   # 追问语；不写就按类型默认（幾耐呀？/ 幾點呀？/ 邊日呀？/ 幾多呀？/ 邊間房呀？）
     examples: ["幫我set個十分鐘嘅timer", "三個字之後叫我"]   # 必须全部命中本意图
     negatives: ["十分鐘前發生咗乜嘢"]                       # 不得命中本意图
     patterns:
@@ -76,7 +77,9 @@ intents:
   `builtin.volume_down`、`builtin.volume_set`、`builtin.mute`、`builtin.stop`、`builtin.repeat`、`builtin.help`、
   `builtin.weather`。
 - `say` 是动作成功后要念的话，会替换动作自己的回复；可用 `{槽位}`、`{槽位|默认}`、`{r.响应字段}`。
-  动作缺槽位追问时（如 `builtin.timer` 没时长会问「要計幾耐呀？」）不套 `say`，反问原样念出，答上来后才念 `say`。
+- 必填槽位缺了先追问（念 `ask` 里的话，不执行动作也不套 `say`），缺几个问几轮，按 `slots` 的声明顺序；
+  用户的答话里顺带说了别的缺的槽位也一起收下（「邊日呀？」→「聽日七點半」）；答非所问一次就作废，重新来过。
+  所以 patterns 可以写一条不带槽位的（「set個timer」），让用户少说也能进这个意图。
 - 一个意图新增时，LLM 层会自动拿到对应的工具，不用另外配置。
 
 ## 注意

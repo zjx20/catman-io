@@ -82,9 +82,12 @@ def test_normalize_slots_accepts_model_formats(rules):
         "room": "客廳",
     }
     got = normalize_slots(
-        spec_types=types, values={"duration": "半個鐘", "time": "夜晚八點", "date": "聽日"}, rs=rules
+        spec_types=types,
+        values={"duration": "半個鐘", "time": "夜晚八點", "date": "聽日", "percent": "五十"},
+        rs=rules,
     )
     assert got["duration"] == 1800 and got["time"]["hour"] == 20 and len(got["date"]) == 10
+    assert got["percent"] == 50
     assert normalize_slots(spec_types=types, values={"duration": "亂講"}, rs=rules) == {}
 
 

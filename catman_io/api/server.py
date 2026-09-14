@@ -208,6 +208,7 @@ async def h_rules_list(request):
             "name": s.name,
             "description": s.description,
             "slots": s.slots,
+            "ask": s.ask,
             "patterns": len(s.patterns),
             "source": s.source,
         }

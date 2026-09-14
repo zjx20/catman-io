@@ -1,15 +1,15 @@
 """应答器：听清一句话之后——路由意图 → 执行动作 / 问大脑 / 交给 catman → 按句念出来，
 并把过程记进 turn.info（日志用）。
 
-动作可以追问一个槽位（``ActionResult.ask``，例如「要計幾耐呀？」）：责任在这里记住"等一个 duration"，
-下一句话先按那个槽位解析（「三十分鐘」「十個字」），解析得到就带着它再执行同一个意图；
-解析不到（用户改口问别的）就当普通一句话路由。追问只保留 ``PENDING_SLOT_SECONDS``，且只给一次机会。
+动作层会追问缺的槽位（``ActionResult.ask``，例如「要計幾耐呀？」）：责任在这里记住"等一个 duration"，
+下一句话先交给 ``RuleSet.fill``——按被问的槽位解析（「三十分鐘」「十個字」），其它还缺的槽位也顺带解析
+（「邊日呀？」→「聽日七點半」两个都填上）——有收获就带着已攒的槽位再执行同一个意图，还缺就会再问下一个；
+什么都没解析到（用户改口问别的）就当普通一句话路由。追问只保留 ``PENDING_SLOT_SECONDS``，且只给一次机会。
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -79,7 +79,12 @@ class IntentResponder:
                 info["slots"] = filled.slots
                 info["confidence"] = filled.confidence
                 log.info(
-                    "turn %s fills %s.%s from %r", turn.id, filled.name, pending["slot"], transcript.text
+                    "turn %s fills %s %s from %r (asked %s)",
+                    turn.id,
+                    filled.name,
+                    sorted(set(filled.slots) - set(pending["slots"])),
+                    transcript.text,
+                    pending["slot"],
                 )
                 if turn.cancelled.is_set():
                     return Response(info={})
@@ -172,21 +177,17 @@ class IntentResponder:
         )
 
     def _fill_pending(self, pending: dict[str, Any], text: str) -> Intent | None:
-        """上一回合追问了某个槽位：在这句话里找它（用该槽位类型的模式片段搜索，不要求整句都是它）。"""
+        """上一回合追问了某个槽位：在这句话里找它，其它还缺的槽位也顺带找；一个都没找到就不算回答。"""
         rules = self.router.rules
         spec = rules.intents.get(pending["intent"])
-        type_name = spec.slots.get(pending["slot"]) if spec is not None else None
-        st = rules.types.get(type_name) if type_name else None
-        if st is None:
+        if spec is None:
             return None
-        m = re.search(st.pattern, normalize(text))
-        if m is None:
+        t = normalize(text)
+        found = rules.fill(spec, t, asked=pending["slot"], have=pending["slots"], normalized=True)
+        if not found:
             return None
-        value = st.parse(m.group(0))
-        if value is None:
-            return None
-        slots = {**pending["slots"], pending["slot"]: value}
-        return Intent(pending["intent"], slots, 1.0, "followup", pending["rule_id"], m.group(0))
+        slots = {**pending["slots"], **found}
+        return Intent(pending["intent"], slots, 1.0, "followup", pending["rule_id"], t)
 
     def _delegate(self, turn: Turn, intent: Intent, speak: Callable[[str], bool]) -> Response:
         task = str(intent.slots.get("task") or "").strip()

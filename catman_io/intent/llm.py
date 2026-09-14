@@ -186,7 +186,7 @@ def _coerce(type_name: str, v: Any, rs: RuleSet) -> Any:
             return int(max(0, min(100, v)))
         if s.isdigit():
             return int(max(0, min(100, int(s))))
-        return parse_percent(s) or parse_percent(s + "%")
+        return parse_percent(s)  # 「五十%」「三成」「五十」都收
     if type_name == "number":
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return v

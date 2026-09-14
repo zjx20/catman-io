@@ -145,22 +145,26 @@ def test_asked_slot_is_filled_by_the_next_utterance(tmp_path):
     assert spoken == [NO_BRAIN_PHRASE] and not ctx.timers.pending() and "pending" not in ctx.state
 
 
-def test_question_survives_site_say_template_and_slot_is_filled(tmp_path):
-    """现场规则给会追问的意图加了 say：追问那句仍是反问，答上来之后才念模板。"""
+def write_site(tmp_path, text):
     site = tmp_path / "intent" / "rules" / "site.yaml"
-    site.parent.mkdir(parents=True)
-    site.write_text(
+    site.parent.mkdir(parents=True, exist_ok=True)
+    site.write_text(text, encoding="utf-8")
+
+
+def test_question_survives_site_say_template_and_slot_is_filled(tmp_path):
+    """现场规则给会追问的意图加了 say 但没写 ask：追问那句是类型的默认问法，答上来之后才念模板。"""
+    write_site(
+        tmp_path,
         "intents:\n"
         "  - name: timer.set\n"
         "    slots: {duration: duration}\n"
         "    patterns: ['^{polite}set個timer{tail}$', '^{polite}計時{duration}{tail}$']\n"
         "    action: builtin.timer\n"
         "    say: '收到，{duration}秒'\n",
-        encoding="utf-8",
     )
     r, ctx = make(tmp_path)
     turn, spoken, resp = run(r, "set個timer")
-    assert spoken == ["要計幾耐呀？"] and resp.followup and turn.info["ask"] == "duration"
+    assert spoken == ["幾耐呀？"] and resp.followup and turn.info["ask"] == "duration"
     turn, spoken, resp = run(r, "三十秒")
     assert spoken == ["收到，30秒"] and turn.info["tier"] == "followup"
     assert ctx.timers.pending()[0].seconds == 30
@@ -173,6 +177,92 @@ def test_llm_intent_without_percent_asks_and_fills(tmp_path):
     turn, spoken, resp = run(r, "三成")
     assert spoken == ["音量30%。"] and turn.info["tier"] == "followup"
     assert turn.info["slots"] == {"percent": 30}
+    run(r, "聲音調一調")
+    turn, spoken, resp = run(r, "五十")  # 被问「幾多」可以只答数字
+    assert spoken == ["音量50%。"] and turn.info["slots"] == {"percent": 50}
+
+
+ALARM_SITE = (
+    "intents:\n"
+    "  - name: alarm.set\n"
+    "    slots: {date: date, time: time}\n"
+    "    patterns: ['^{polite}(?:{date})?(?:{time})?叫醒我{tail}$']\n"
+    "    examples: ['叫醒我', '聽日七點叫醒我']\n"
+    "    ask: {date: 邊日呀？, time: 幾點呀？}\n"
+    "    action:\n"
+    "      {type: http, method: POST, url: 'http://x/alarm', json: {date: '{date}', hour: '{time.hour}'}}\n"
+    "    say: '好，{date}{time.hour}點叫你'\n"
+)
+
+
+def make_alarm(tmp_path):
+    write_site(tmp_path, ALARM_SITE)
+    r, ctx = make(tmp_path)
+    posted = []
+    ctx.http = lambda method, url, headers, body, timeout: posted.append(body) or (200, b"{}")
+    return r, ctx, posted
+
+
+def test_chained_questions_until_all_required_slots_are_filled(tmp_path):
+    """http 技能缺两个必填槽位：按声明顺序一个个问，问完才发请求。"""
+    import datetime as dt
+
+    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    r, ctx, posted = make_alarm(tmp_path)
+    turn, spoken, resp = run(r, "叫醒我")
+    assert spoken == ["邊日呀？"] and resp.followup and ctx.state["pending"]["slot"] == "date"
+    turn, spoken, resp = run(r, "聽日")
+    assert spoken == ["幾點呀？"] and resp.followup and turn.info["tier"] == "followup"
+    assert ctx.state["pending"]["slot"] == "time" and ctx.state["pending"]["slots"] == {"date": tomorrow}
+    assert posted == []
+    turn, spoken, resp = run(r, "七點半")
+    assert spoken == [f"好，{tomorrow}7點叫你"] and resp.ok and not resp.followup
+    assert "pending" not in ctx.state and posted == [f'{{"date": "{tomorrow}", "hour": "7"}}'.encode()]
+
+
+def test_one_answer_can_fill_several_slots(tmp_path):
+    """问了 date，用户把 date 和 time 一口气讲晒：第二个不用再问。"""
+    r, ctx, posted = make_alarm(tmp_path)
+    run(r, "叫醒我")
+    turn, spoken, resp = run(r, "聽日朝早七點半")
+    assert spoken[0].startswith("好，") and not resp.followup and "pending" not in ctx.state
+    assert turn.info["slots"]["time"] == {"hour": 7, "minute": 30, "period": "am"} and len(posted) == 1
+
+
+def test_answering_a_different_missing_slot_still_counts(tmp_path):
+    """问 date 却答了 time：收下 time，再问 date；答非所问一次就作废，已攒的槽位一起丢。"""
+    r, ctx, posted = make_alarm(tmp_path)
+    run(r, "叫醒我")
+    turn, spoken, resp = run(r, "七點半")
+    assert spoken == ["邊日呀？"] and turn.info["tier"] == "followup"
+    assert "time" in ctx.state["pending"]["slots"] and ctx.state["pending"]["slot"] == "date"
+    turn, spoken, resp = run(r, "唔知呀")
+    assert spoken == [NO_BRAIN_PHRASE] and "pending" not in ctx.state
+    turn, spoken, resp = run(r, "聽日")
+    assert spoken == [NO_BRAIN_PHRASE] and posted == []
+
+
+def test_action_may_ask_for_an_optional_slot_itself(tmp_path):
+    """可选槽位注册表不问，但动作按运行时状态自己追问（ActionResult.ask）时，答话照样填得上。"""
+    from catman_io.actions import ActionResult
+
+    write_site(
+        tmp_path,
+        "intents:\n  - name: remind\n    slots: {when: 'date?'}\n    patterns: ['^提我$']\n"
+        "    action: test.remind\n",
+    )
+    r, ctx = make(tmp_path)
+
+    def remind(intent, c):
+        if "when" not in intent.slots:
+            return ActionResult(say="幾時呀？", followup=True, ask="when")
+        return ActionResult(say=f"好，{intent.slots['when']}提你")
+
+    r.registry.register("test.remind", remind)
+    turn, spoken, resp = run(r, "提我")
+    assert spoken == ["幾時呀？"] and ctx.state["pending"]["slot"] == "when"
+    turn, spoken, resp = run(r, "後日")
+    assert spoken[0].startswith("好，20") and turn.info["tier"] == "followup"
 
 
 def test_llm_intent_and_candidate_case(tmp_path):

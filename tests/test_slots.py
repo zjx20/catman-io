@@ -123,7 +123,16 @@ def test_parse_date_relative(monkeypatch):
 
 @pytest.mark.parametrize(
     "text,value",
-    [("五十%", 50), ("三成", 30), ("一半", 50), ("最大", 100), ("最細", 10), ("120%", 100), ("50", None)],
+    [
+        ("五十%", 50),
+        ("三成", 30),
+        ("一半", 50),
+        ("最大", 100),
+        ("最細", 10),
+        ("120%", 100),
+        ("50", 50),
+        ("五十", 50),  # 被追问「幾多」时只答数字
+    ],
 )
 def test_parse_percent(text, value):
     assert parse_percent(text) == value

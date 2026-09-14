@@ -90,11 +90,21 @@ def act_date(intent: Intent, ctx: ActionContext) -> ActionResult:
     return ActionResult(say=f"今日係{cantonese_date(ctx.now().date())}。")
 
 
+def _require(intent: Intent, slot: str) -> ActionResult | None:
+    """必填槽位由 ActionRegistry 按规则的 slots 追问；到了动作还缺，是规则没把它声明进 slots。"""
+    if intent.slots.get(slot) is None:
+        return ActionResult(
+            say="做唔到，規則有問題。", ok=False, error=f"slot {slot} missing: declare it in slots"
+        )
+    return None
+
+
 def act_timer(intent: Intent, ctx: ActionContext) -> ActionResult:
-    seconds = intent.slots.get("duration")
-    if not seconds:
-        return ActionResult(say="要計幾耐呀？", followup=True, ask="duration")
-    seconds = int(seconds)
+    if bad := _require(intent, "duration"):
+        return bad
+    seconds = int(intent.slots["duration"])
+    if seconds <= 0:
+        return ActionResult(say="計唔到零秒喎。", ok=False, error="duration not positive")
     if seconds > 24 * 3600:
         return ActionResult(say="太耐喇，最多計二十四個鐘。", ok=False, error="duration too long")
     label = duration_label(seconds)
@@ -125,10 +135,9 @@ def act_volume_down(intent: Intent, ctx: ActionContext) -> ActionResult:
 
 
 def act_volume_set(intent: Intent, ctx: ActionContext) -> ActionResult:
-    p = intent.slots.get("percent")
-    if p is None:
-        return ActionResult(say="調到幾多呀？", followup=True, ask="percent")
-    p = int(p)
+    if bad := _require(intent, "percent"):
+        return bad
+    p = int(intent.slots["percent"])
     return _volume(ctx, max(0.05, p / 100.0), f"音量{p}%。")
 
 

@@ -3,6 +3,9 @@
 内置动作（``builtin.py``）覆盖報時 / 計時 / 音量 / 停 / 天氣 等；通用 ``http`` 动作（``http.py``）
 让新技能只改 YAML 就能加。动作拿到的是 :class:`ActionContext`（时钟、扬声器、定时器、大脑、catman…），
 返回 :class:`ActionResult`。
+
+必填槽位（规则 ``slots`` 里不带 ``?`` 的）缺了，:class:`ActionRegistry` 不执行动作，先按规则的 ``ask`` 追问；
+所以动作拿到的意图必填槽位都在。动作自己也可以返回 ``ask``（要不要问取决于运行时状态的情况）。
 """
 
 from __future__ import annotations
@@ -32,8 +35,8 @@ log = logging.getLogger(__name__)
 class ActionResult:
     say: str | None = None  # 要念的话；None = 不出声
     followup: bool = False  # 期待用户接着说（更长的跟进窗口）
-    # 追问的槽位名（例如 "duration"）：缺了它做不了事，say 是反问；用户接着说的话先按这个槽位解析，
-    # 解析得到就带着它再执行本意图（责任在 responder），解析不到才当一句新话路由
+    # 追问的槽位名（例如 "duration"）：缺了它做不了事，say 是反问。用户接着说的话先按这个槽位解析（其它还缺的
+    # 槽位也顺带解析），有收获就带着再执行本意图（责任在 responder），什么都没解析到才当一句新话路由
     ask: str | None = None
     ok: bool = True
     error: str | None = None
@@ -74,6 +77,9 @@ class ActionRegistry:
         say_template = spec.say if spec is not None else None
         if action is None:
             return ActionResult(ok=False, error=f"intent {intent.name} has no action")
+        slot = spec.missing(intent.slots) if spec is not None else None
+        if slot is not None:
+            return ActionResult(say=spec.ask_for(slot), followup=True, ask=slot)
         if isinstance(action, str):
             fn = self._fns.get(action)
             if fn is None:

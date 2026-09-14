@@ -258,9 +258,11 @@ def parse_date(s: str) -> str | None:
 
 
 PERCENT = rf"(?:{NUM}(?:%|成|個巴仙|percent|pa)|一半|最大|最細|最小|最高|最低)"
+PERCENT_ANSWER = rf"(?:{PERCENT}|{NUM})"  # 被追问「幾多呀？」时可以只答个数
 
 
 def parse_percent(s: str) -> int | None:
+    """带单位（五十%、三成）或只有数字（五十 = 50%）都收；句子里靠 PERCENT 圈范围，那里单位不是可选的。"""
     s = s.strip()
     if s == "一半":
         return 50
@@ -268,7 +270,7 @@ def parse_percent(s: str) -> int | None:
         return 100
     if s in ("最細", "最小", "最低"):
         return 10
-    m = re.fullmatch(rf"({NUM})(%|成|個巴仙|percent|pa)", s)
+    m = re.fullmatch(rf"({NUM})(%|成|個巴仙|percent|pa)?", s)
     if not m:
         return None
     n = parse_number(m.group(1))
@@ -286,6 +288,22 @@ class SlotType:
     parse: Callable[[str], Any]
     description: str  # 给 LLM 的说明
     json_type: str = "string"
+    # 被追问这个槽位时，答话里接受的更宽形式（percent 可以只答数字）；None = 同 pattern
+    answer: str | None = None
+    # 自由文本：什么都匹配得上，所以只在被问到时才取，而且取整句；不会从别的答话里"顺带"捞出来
+    freeform: bool = False
+
+
+# 必填槽位缺了、意图又没写 ask 时的追问语（按类型）
+ASK = {
+    "number": "幾多呀？",
+    "duration": "幾耐呀？",
+    "time": "幾點呀？",
+    "date": "邊日呀？",
+    "percent": "幾多呀？",
+    "room": "邊間房呀？",
+    "text": "係乜嘢呀？",
+}
 
 
 def room_slot(rooms: list[str] | None = None) -> SlotType:
@@ -320,8 +338,9 @@ def slot_types(rooms: list[str] | None = None) -> dict[str, SlotType]:
             "string",
         ),
         SlotType("date", DATE, parse_date, "日期，YYYY-MM-DD", "string"),
-        SlotType("percent", PERCENT, parse_percent, "百分比 0 到 100", "integer"),
-        SlotType("text", r".+?", lambda s: s.strip(), "原話", "string"),
+        SlotType("percent", PERCENT, parse_percent, "百分比 0 到 100", "integer", answer=PERCENT_ANSWER),
+        SlotType("text", r".+?", lambda s: s.strip(), "原話", "string", answer=r".+", freeform=True),
         room_slot(rooms),
     ]
+    assert all(t.name in ASK for t in types)  # 每种类型都要有默认追问语
     return {t.name: t for t in types}

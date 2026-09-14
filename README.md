@@ -88,8 +88,9 @@ catman-io run -c config.yaml
 
 内置意图：報時、日期、計時（含到点提醒）、音量、靜音、停、再講、幫助、天氣（Open-Meteo，免 key）。
 新技能只改 YAML（`http` 动作能调任何 REST 接口，例如 Home Assistant），LLM 层自动拿到对应工具。
-少说了必要的信息会追问：「幫我校個鬧鐘」→「要計幾耐呀？」→ 接着说「三十分鐘」就开始计时——动作用
-`ActionResult.ask` 标明在等哪个槽位，下一句先按那个槽位解析，解析不到才当新的一句话。
+少说了必要的信息会追问：「幫我校個鬧鐘」→「要計幾耐呀？」→ 接着说「三十分鐘」就开始计时——规则里不带 `?`
+的槽位是必填，缺了先按 `ask` 里的话问，缺几个问几轮；答话里顺带说了别的槽位也一起收下（「邊日呀？」→
+「聽日七點半」就不用再问几点），一个都没答上才当新的一句话。
 
 ## 意图规则
 
@@ -98,7 +99,8 @@ version: 1
 intents:
   - name: timer.set
     description: 設定倒數計時
-    slots: {duration: duration}               # 槽位类型：number / duration / time / date / percent / room / text
+    slots: {duration: duration}               # 槽位类型：number / duration / time / date / percent / room / text；带 ? 可选
+    ask: {duration: 要計幾耐呀？}               # 必填槽位没说时的追问语；不写就按类型默认问法
     examples: ["幫我set個十分鐘嘅timer", "三個字之後叫我"]   # lint 要求全部命中本意图
     patterns:
       - "^{polite}(?:set|較|校)(?:一)?個?{duration}(?:嘅)?(?:timer|鬧鐘){tail}$"
