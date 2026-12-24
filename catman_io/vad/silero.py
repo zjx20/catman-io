@@ -1,8 +1,8 @@
 """silero VAD（v4 ONNX）——用 openWakeWord 随包下载的那份模型，onnxruntime 直接跑。
 
 模型输入 ``input[1, N]``（float32，-1 到 1）、``sr``（int64 标量 16000）、``h/c``（[2,1,64] 状态），
-输出 ``output/hn/cn``。图是变长的，但 silero 只在 512 到 1536 点上调过，所以一帧 1280 点切成
-两段 640 点送两次、取最大值，状态跨帧连续。每段耗时不到 1 ms。
+输出 ``output/hn/cn``。待机时可整帧送入 1280 点，切句时默认分两段 640 点取最大概率。
+两种模式共用同一份跨帧状态。
 """
 
 from __future__ import annotations
@@ -46,12 +46,12 @@ class SileroVAD:
         self._c = np.zeros((2, 1, 64), dtype=np.float32)
         self.last = 0.0
 
-    def process(self, frame: np.ndarray) -> float:
+    def process(self, frame: np.ndarray, *, whole_frame: bool = False) -> float:
         """一帧 16 kHz 音频（int16 或 float）→ 这一帧含人声的概率（各段的最大值）。"""
         x = to_float32(frame)
         best = 0.0
         n = len(x)
-        step = self.chunk if n >= self.chunk else n
+        step = n if whole_frame else min(self.chunk, n)
         for i in range(0, n - step + 1, step):
             out, self._h, self._c = self._sess.run(
                 None, {"input": x[None, i : i + step], "sr": self._sr, "h": self._h, "c": self._c}

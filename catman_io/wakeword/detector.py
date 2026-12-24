@@ -19,14 +19,20 @@ from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from catman_io.audio.frames import FRAME_SECONDS, to_int16
 
+if TYPE_CHECKING:
+    from catman_io.vad import SileroVAD
+
 log = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).parent / "models"
+_PRE_ROLL = round(0.4 / FRAME_SECONDS)
+_HANGOVER = round(2.0 / FRAME_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,8 @@ class WakeWordDetector:
         self._history: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.patience))
         self._last_fired: dict[str, float] = {}
         self._frames = 0
+        self._active_until = 0
+        self._pending: deque[np.ndarray] = deque()
         self.last_scores: dict[str, float] = dict.fromkeys(self.names, 0.0)
 
     @property
@@ -117,6 +125,9 @@ class WakeWordDetector:
         self._history.clear()
         self._last_fired.clear()
         self._frames = 0
+        self._active_until = 0
+        self._pending.clear()
+        self.last_scores = dict.fromkeys(self.names, 0.0)
 
     def configure(
         self, threshold: float | None = None, patience: int | None = None, cooldown: float | None = None
@@ -130,13 +141,44 @@ class WakeWordDetector:
             self.patience = max(1, int(patience))
             self._history = defaultdict(lambda: deque(maxlen=self.patience))
 
-    def process(self, frame: np.ndarray) -> list[Detection]:
-        """喂入一帧（1280 个采样点；float 会自动转 int16），返回本帧触发的检测。"""
+    def process_with_vad(
+        self, frame: np.ndarray, vad: SileroVAD, *, gate_threshold: float
+    ) -> tuple[list[Detection], float]:
+        """待机时先用整帧判断人声。对话中传 0，逐帧检测唤醒词并保留切句用的细粒度 VAD。"""
+        if gate_threshold == 0:
+            return self.process(frame), vad.process(frame)
+        prob = vad.process(frame, whole_frame=True)
+        return self.process(frame, speech=prob >= gate_threshold), prob
+
+    def process(self, frame: np.ndarray, *, speech: bool = True) -> list[Detection]:
+        """喂入一帧。默认逐帧打分；传入人声判断时，连续安静 2 秒后暂停打分。"""
         frame = to_int16(np.asarray(frame).reshape(-1))
-        scores = self._oww.predict(frame)
         self._frames += 1
+        if speech:
+            self._active_until = self._frames + _HANGOVER
+        if self._frames > self._active_until:
+            # 保留起声前的 400 ms。跳过的帧仍计入音频时钟和冷却时间。
+            self._pending.append(frame.copy())
+            if len(self._pending) > _PRE_ROLL:
+                self._pending.popleft()
+                self._history.clear()
+            self.last_scores = dict.fromkeys(self.names, 0.0)
+            return []
+        if not self._pending:
+            return self._predict(frame, self.stream_time)
+
+        # 每次最多跑两帧，逐步追上实时输入。只给唤醒模型补帧，VAD 和对话时钟照常推进。
+        self._pending.append(frame.copy())
+        fired = []
+        for _ in range(2):
+            buffered = self._pending.popleft()
+            now = (self._frames - len(self._pending)) * FRAME_SECONDS
+            fired.extend(self._predict(buffered, now))
+        return fired
+
+    def _predict(self, frame: np.ndarray, now: float) -> list[Detection]:
+        scores = self._oww.predict(frame)
         self.last_scores = {k: float(v) for k, v in scores.items()}
-        now = self.stream_time
         fired: list[Detection] = []
         for name, score in self.last_scores.items():
             hist = self._history[name]

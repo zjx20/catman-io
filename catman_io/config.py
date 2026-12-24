@@ -35,7 +35,12 @@ class WakeWordConfig:
     threshold: float = 0.5
     patience: int = 1
     cooldown: float = 2.0
-    vad_threshold: float = 0.0  # >0 时用 silero VAD 过滤非人声段的触发
+    vad_threshold: float = 0.0  # openWakeWord 打分后再用 VAD 过滤
+    gate_threshold: float = 0.1  # 待机时先过人声检测，0 表示持续运行唤醒模型
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.gate_threshold <= 1:
+            raise ConfigError("wakeword.gate_threshold must be between 0 and 1")
 
 
 @dataclass

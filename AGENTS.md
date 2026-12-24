@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-面向在本仓库开发 catman-io 的 Claude Code / 开发者。
+面向在本仓库开发 catman-io 的 coding agent / 开发者。
 
 ## 这是什么
 

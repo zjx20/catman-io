@@ -17,7 +17,7 @@ def _add_wake_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("-t", "--threshold", type=float, help="触发阈值（默认 0.5）")
     p.add_argument("--patience", type=int, help="连续多少帧高于阈值才触发（默认 1）")
     p.add_argument("--cooldown", type=float, help="触发后冷却秒数（默认 2）")
-    p.add_argument("--vad", type=float, help="silero VAD 阈值，>0 启用（默认关闭）")
+    p.add_argument("--vad", type=float, help="openWakeWord 打分后的 VAD 过滤阈值，>0 启用（默认关闭）")
 
 
 def _detector_from(args) -> tuple[Config, object]:
@@ -100,8 +100,11 @@ def cmd_asr(args) -> int:
 
 def cmd_wake(args) -> int:
     from catman_io.audio.capture import MicCapture
+    from catman_io.vad import SileroVAD
 
     cfg, det = _detector_from(args)
+    gate = cfg.wakeword.gate_threshold
+    vad = SileroVAD(threads=cfg.vad.threads) if gate else None
     a = cfg.audio
     device = args.device if args.device is not None else a.device
     channel = args.channel if args.channel is not None else a.channel
@@ -109,7 +112,10 @@ def cmd_wake(args) -> int:
     try:
         with MicCapture(device=device, channel=channel, sample_rate=a.sample_rate) as mic:
             for frame in mic.frames():
-                fired = det.process(frame)
+                if vad is None:
+                    fired = det.process(frame)
+                else:
+                    fired, _ = det.process_with_vad(frame, vad, gate_threshold=gate)
                 score = max(det.last_scores.values()) if det.last_scores else 0.0
                 bar = "#" * int(score * 30)
                 sys.stdout.write(f"\r{score:5.2f} |{bar:<30}| dropped={mic.dropped}   ")
@@ -189,8 +195,8 @@ def cmd_listen(args) -> int:
         for frame in frames:
             frames_seen += 1
             now = clock()
-            dets = det.process(frame)
-            prob = vad.process(frame)
+            gate = cfg.wakeword.gate_threshold if dialog.state == State.IDLE else 0.0
+            dets, prob = det.process_with_vad(frame, vad, gate_threshold=gate)
             for cmd in dialog.on_frame(now, frame, dets, prob):
                 if isinstance(cmd, StartTurn):
                     sys.stdout.write(f"\n[{time.strftime('%H:%M:%S')}] WAKE score={cmd.turn.wake_score}\n")

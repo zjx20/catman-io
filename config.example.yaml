@@ -14,7 +14,8 @@ wakeword:
   threshold: 0.5        # 触发阈值，误唤醒多就调高，叫不醒就调低
   patience: 1           # 连续多少帧（80 ms）高于阈值才触发
   cooldown: 2.0         # 触发后的冷却秒数
-  vad_threshold: 0.0    # >0 时只在有人声时允许触发
+  gate_threshold: 0.1   # 待机时先看人声概率，达到阈值才运行唤醒模型。0 恢复逐帧检测
+  vad_threshold: 0.0    # >0 时 openWakeWord 打分后再用 VAD 过滤，额外消耗 CPU
 
 vad:                    # 端点检测：唤醒之后判断何时开口、何时说完
   start_threshold: 0.6

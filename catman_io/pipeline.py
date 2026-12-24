@@ -221,12 +221,12 @@ class VoicePipeline:
         t_frame = time.perf_counter()
         now = self.clock()
         self._ring.append(frame)
-        dets = self.detector.process(frame)
+        gate = self.cfg.wakeword.gate_threshold if self.dialog.state == State.IDLE else 0.0
+        dets, prob = self.detector.process_with_vad(frame, self.vad, gate_threshold=gate)
         if self._force_wake:
             self._force_wake = False
             if not dets:
                 dets = [Detection("manual", 1.0, self.detector.stream_time, time.time())]
-        prob = self.vad.process(frame)
         cmds = []
         if self.timers is not None:
             for t in self.timers.poll(now):

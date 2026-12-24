@@ -32,6 +32,18 @@ def test_runtime_config(tmp_path):
         Config.load(p)
 
 
+def test_wakeword_gate_threshold(tmp_path):
+    assert Config().wakeword.gate_threshold == 0.1
+    p = tmp_path / "gate.yaml"
+    p.write_text("wakeword:\n  gate_threshold: 0\n  vad_threshold: 0.6\n", encoding="utf-8")
+    wake = Config.load(p).wakeword
+    assert wake.gate_threshold == 0 and wake.vad_threshold == 0.6
+    for invalid in ("-0.1", "1.1", ".nan"):
+        p.write_text(f"wakeword:\n  gate_threshold: {invalid}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="gate_threshold"):
+            Config.load(p)
+
+
 def test_runtime_config_nested_sections_and_paths(tmp_path):
     p = tmp_path / "r.yaml"
     p.write_text(
