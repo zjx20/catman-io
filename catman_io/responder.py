@@ -307,10 +307,11 @@ def build_responder(
     from catman_io.actions.timers import TimerService
     from catman_io.brain import build_brain
     from catman_io.brain.catman import build_catman
+    from catman_io.intent import rule_store
     from catman_io.intent.router import build_router
 
-    router = build_router(cfg)
-    brain = build_brain(cfg)
+    router = IntentRouter(rule_store(cfg)) if cfg.live.enabled else build_router(cfg)
+    brain = None if cfg.live.enabled else build_brain(cfg)
     catman = build_catman(cfg)
     timers = timers or TimerService()
     ctx = ActionContext(cfg=cfg, timers=timers, speaker=speaker, brain=brain, catman=catman, clock=clock)

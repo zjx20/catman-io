@@ -59,12 +59,33 @@ class Endpointer:
         self._sil = 0  # TRAIL 里连续静音帧数
         self._pre: deque[np.ndarray] = deque(maxlen=_frames(cfg.pre_roll_ms) + self.start_frames)
         self._buf: list[np.ndarray] = []
+        self._sent = 0
         self._speech_first = 0  # _buf 里第一帧人声的下标
         self._speech_last = 0  # _buf 里最后一帧人声的下标
 
     @property
     def elapsed(self) -> float:
         return self._n * FRAME_SECONDS
+
+    def take_audio(self) -> np.ndarray | None:
+        """取出已确定会留在本句里的新帧，含起声前的预留。短噪声和待裁的尾静音不上传。
+
+        只在 SPEECH / TRAIL 调用。最后一帧由调用方从 Utterance.audio 补齐。
+        """
+        if self.state not in (SPEECH, TRAIL):
+            return None
+        speech_frames = self._speech_last - self._speech_first + 1
+        if speech_frames * FRAME_SECONDS * 1000 < self.cfg.min_speech_ms:
+            return None
+        end = self._end()
+        if self._sent >= end:
+            return None
+        frames = self._buf[self._sent:end]
+        self._sent = end
+        return frames[0] if len(frames) == 1 else np.concatenate(frames)
+
+    def _end(self) -> int:
+        return min(len(self._buf), self._speech_last + 1 + _frames(self.cfg.tail_pad_ms))
 
     def feed(self, frame: np.ndarray, prob: float) -> list[EndpointEvent]:
         if self.state == DONE:
@@ -76,6 +97,7 @@ class Endpointer:
             self._run = self._run + 1 if prob >= self.start_threshold else 0
             if self._run >= self.start_frames:
                 self._buf = list(self._pre)
+                self._sent = 0
                 self._speech_first = max(0, len(self._buf) - self.start_frames)
                 self._speech_last = len(self._buf) - 1
                 self._run = 0
@@ -100,6 +122,9 @@ class Endpointer:
         if self.state == TRAIL and self._sil * FRAME_SECONDS * 1000 >= cfg.trailing_silence_ms:
             if speech_frames * FRAME_SECONDS * 1000 < cfg.min_speech_ms:
                 # 太短，当噪声：回到 WAIT，但超时计数继续
+                # pre-roll 只留噪声之后的静音，不能把上一次检测时的旧帧拼到下一句前面。
+                self._pre.clear()
+                self._pre.extend(self._buf[self._speech_last + 1 :])
                 self._buf = []
                 self._sil = 0
                 self.state = WAIT
@@ -111,7 +136,7 @@ class Endpointer:
         return []
 
     def _emit(self, *, forced: bool) -> Utterance:
-        end = min(len(self._buf), self._speech_last + 1 + _frames(self.cfg.tail_pad_ms))
+        end = self._end()
         audio = np.concatenate(self._buf[:end]) if self._buf else np.zeros(0, dtype=np.int16)
         t_end = self.elapsed - (len(self._buf) - end) * FRAME_SECONDS
         t_start = t_end - end * FRAME_SECONDS

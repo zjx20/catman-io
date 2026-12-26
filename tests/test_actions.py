@@ -177,6 +177,9 @@ def test_render_templates(monkeypatch):
     assert render("light.{room|living_room}", {}) == "light.living_room"
     assert render("{r.current.temperature_2m}度 {r.list.1} {r.nope|?}", ctxd) == "28度 2 ?"
     assert render("Bearer ${HASS_TOKEN} ${NOPE}", {}) == "Bearer abc "
+    assert render("{text} {r.result}", {"text": "${HASS_TOKEN}", "r": {"result": "${HASS_TOKEN}"}}) == (
+        "${HASS_TOKEN} ${HASS_TOKEN}"
+    )
 
 
 def test_http_action_templating_and_say():

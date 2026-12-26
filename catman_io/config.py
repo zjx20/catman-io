@@ -13,6 +13,7 @@ import typing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.request import getproxies, proxy_bypass
 
 import yaml
 
@@ -70,6 +71,77 @@ class AsrConfig:
     language: str = "yue"
     threads: int = 2
     use_itn: bool = True  # 逆文本正则化（数字、标点），SenseVoice 支持
+
+
+@dataclass
+class LiveMemoryConfig:
+    """跨会话的聊天历史和记忆，独立于回合日志和录音。"""
+
+    enabled: bool = False
+    keep_days: int = 30
+    max_bytes: int = 1048576
+    recent_turns: int = 3
+    recent_hours: int = 24
+    recent_chars: int = 1500
+    short_hours: int = 24
+    short_chars: int = 1000
+    long_chars: int = 3000
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.keep_days <= 3650:
+            raise ConfigError("live.memory.keep_days must be between 1 and 3650")
+        if not 16384 <= self.max_bytes <= 16777216:
+            raise ConfigError("live.memory.max_bytes must be between 16384 and 16777216")
+        if not 0 <= self.recent_turns <= 16:
+            raise ConfigError("live.memory.recent_turns must be between 0 and 16")
+        for name in ("recent_hours", "short_hours"):
+            if not 1 <= getattr(self, name) <= 24 * 365:
+                raise ConfigError(f"live.memory.{name} must be between 1 and 8760")
+        for name in ("recent_chars", "short_chars", "long_chars"):
+            if not 1 <= getattr(self, name) <= 16384:
+                raise ConfigError(f"live.memory.{name} must be between 1 and 16384")
+
+
+@dataclass
+class LiveConfig:
+    """唤醒后直接推流给 Gemini，明确启用后才读密钥和发送语音。"""
+
+    enabled: bool = False
+    model: str = "gemini-4-live"
+    api_key_env: str = "GEMINI_API_KEY"
+    mode: str = "immersion"  # immersion 要求粤语指令，assistant 允许其他语言，tutor 只练习
+    barge_in: bool = True  # 扬声器播放时也检测人声，需要设备支持回声消除
+    prewarm_clock: bool = False  # 本分钟第一次听到指令时提前合成报时，内存只保留一句
+    connect_timeout: float = 8.0
+    response_timeout: float = 35.0
+    progress_after: float = 2.0
+    max_tool_calls: int = 5
+    max_turns: int = 0  # 0 不按轮数主动换连接
+    history_turns: int = 32  # 换连接时最多带多少轮文字，0 不把历史交给新连接
+    history_chars: int = 12000  # 包含说明和动作状态的字符预算，优先保留最新的完整记录
+    idle_seconds: float = 300.0  # 退回待机后最多保留这段时间的连接，期间不发送音频
+    web_max_clients: int = 0  # 非零时限制 webdemo 同时加载的音频管线数
+    memory: LiveMemoryConfig = field(default_factory=LiveMemoryConfig)
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("immersion", "assistant", "tutor"):
+            raise ConfigError("live.mode must be immersion, assistant or tutor")
+        if not self.api_key_env or not self.model.strip():
+            raise ConfigError("live.api_key_env and live.model must not be empty")
+        if self.model == "gemini-live-duplex-1":
+            raise ConfigError("Gemini Live Duplex does not support manual VAD, use gemini-4-live")
+        if not (0 < self.connect_timeout <= 120 and 0 < self.response_timeout <= 300):
+            raise ConfigError("invalid live.connect_timeout or live.response_timeout")
+        if not (0 <= self.progress_after <= 300 and self.max_tool_calls > 0 and self.max_turns >= 0):
+            raise ConfigError("invalid live.progress_after, live.max_tool_calls or live.max_turns")
+        if not 0 <= self.history_turns <= 256:
+            raise ConfigError("live.history_turns must be between 0 and 256")
+        if not 1024 <= self.history_chars <= 65536:
+            raise ConfigError("live.history_chars must be between 1024 and 65536")
+        if not 0 <= self.idle_seconds <= 3600:
+            raise ConfigError("live.idle_seconds must be between 0 and 3600")
+        if self.web_max_clients < 0:
+            raise ConfigError("live.web_max_clients must be non-negative")
 
 
 @dataclass
@@ -194,6 +266,7 @@ class Config:
     wakeword: WakeWordConfig = field(default_factory=WakeWordConfig)
     vad: VadConfig = field(default_factory=VadConfig)
     asr: AsrConfig = field(default_factory=AsrConfig)
+    live: LiveConfig = field(default_factory=LiveConfig)
     intent: IntentConfig = field(default_factory=IntentConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
@@ -251,6 +324,14 @@ def secret(env_name: str, *, required: bool = True, what: str = "") -> str | Non
     if required:
         raise ConfigError(f"environment variable {env_name} is not set{f' ({what})' if what else ''}")
     return None
+
+
+def websocket_proxy(host: str) -> str | None:
+    """aiohttp 默认不会将 HTTPS_PROXY 应用于 wss，显式处理代理与 NO_PROXY。"""
+    if proxy_bypass(host):
+        return None
+    proxies = getproxies()
+    return proxies.get("wss") or proxies.get("https") or proxies.get("http")
 
 
 # ---- 递归解析：嵌套 dataclass、未知键报错、标量类型检查 ----

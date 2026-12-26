@@ -142,7 +142,7 @@ def test_frontend_protocol_matches_server():
     server = (Path(__file__).parent.parent / "catman_io" / "webdemo" / "dialog.py").read_text("utf-8")
     for kind in ("wake", "stop"):
         assert f"type: '{kind}'" in js and f'kind == "{kind}"' in server, kind
-    for kind in ("hello", "meter", "state", "turn", "audio_stop", "error"):
+    for kind in ("hello", "meter", "state", "caption", "turn", "audio_stop", "error"):
         assert f"m.type === '{kind}'" in js and f'"type": "{kind}"' in server, kind
 
 
@@ -223,3 +223,77 @@ def test_dialog_websocket_flow(ready, tmp_path, monkeypatch):
         assert list((tmp_path / "journal").rglob("*.jsonl"))
 
     asyncio.run(run())
+
+
+def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from catman_io.config import Config
+    from tests.test_live import FakeSocket, call, event, transcript
+
+    cfg = Config(data_dir=str(tmp_path))
+    cfg.live.enabled = True
+    cfg.live.web_max_clients = 1
+    cfg.live.memory.enabled = True
+    cfg.live.memory.keep_days = 14
+    cfg.tts.backend = "none"
+    cfg.dialog.earcons = False
+    cfg.dialog.followup_seconds = 0
+    cfg.journal.enabled = False
+    sock = FakeSocket()
+    interim = event("output.transcript.delta", transcription_type="interim", transcript_id="user", text="幫")
+    words = transcript("幫我計五分鐘")
+    sock.events.extend([words[0], interim, *words[1:], call(duration=300)])
+    monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
+
+    async def run():
+        app = make_app(cfg=cfg, record_dir=tmp_path)
+        async with TestClient(TestServer(app)) as client:
+            with pytest.raises(aiohttp.WSServerHandshakeError) as exc:
+                await client.ws_connect("/ws/dialog", origin="https://invalid.example")
+            assert exc.value.status == 403
+            ws = await client.ws_connect("/ws/dialog", origin=str(client.make_url("/").origin()))
+            hello = await ws.receive_json()
+            assert hello["live"] == "immersion" and hello["asr_backend"] == "gemini-4-live"
+            assert hello["memory_days"] == 14
+            assert hello["recent_turns"] == 3
+            assert hello["recent_hours"] == hello["short_hours"] == 24
+            for path in ("/ws", "/ws/dialog"):
+                async with client.ws_connect(path) as second:
+                    assert (await second.receive_json())["code"] == "busy"
+            assert not sock.created and not sock.inputs
+            await ws.send_json({"type": "wake"})
+            silence = np.zeros(1280, np.int16)
+            await ws.send_bytes(
+                np.concatenate(
+                    [silence] * 5 + [read_wav(DATA / "negative_weather_wanlung.wav")] + [silence] * 11
+                ).tobytes()
+            )
+            captions = []
+
+            async def drain():
+                while True:
+                    try:
+                        msg = await ws.receive_json(timeout=0.05)
+                    except asyncio.TimeoutError:
+                        await ws.send_bytes(silence.tobytes())
+                        continue
+                    if msg["type"] == "caption":
+                        captions.append((msg["source"], msg["text"]))
+                    if msg["type"] == "turn":
+                        return msg
+
+            turn = await asyncio.wait_for(drain(), 5)
+            assert captions == [("user", "幫"), ("user", "幫我計五分鐘"), ("model", "好，五分鐘後叫你。")]
+            assert turn["text"] == "幫我計五分鐘" and turn["slots"] == {"duration": 300}
+            assert turn["tools"] == [{"name": "timer.set", "ok": True}]
+            assert turn["latency"]["live"] is not None and not turn["error"]
+            memory = json.loads((tmp_path / "history.jsonl").read_text("utf-8"))
+            assert memory["user"] == "幫我計五分鐘" and memory["assistant"] == "好，五分鐘後叫你。"
+            assert not (tmp_path / "journal").exists()
+            assert len(sock.created) == 1 and len(sock.inputs) > 1
+            await ws.close()
+            assert await asyncio.to_thread(sock.closed.wait, 2)
+
+    asyncio.run(run())
+    assert not sock.connected

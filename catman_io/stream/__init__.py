@@ -1,8 +1,4 @@
-"""音频流推送——规划中。
-
-唤醒后把 80 ms 帧持续推给后端（例如支持实时语音的 live 模型），并接收回传的音频/文本。
-接口按"开始会话 → 逐帧发送 → 结束"设计，具体传输（WebSocket / gRPC）由实现决定。
-"""
+"""实时语音。gemini 负责传输，session 负责回合与打断，tools 对接本机动作和教学策略。"""
 
 from __future__ import annotations
 

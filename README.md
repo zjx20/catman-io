@@ -4,10 +4,13 @@
 它面向已经做好远场拾音和降噪的音频设备，负责后面的一切——把处理过的音频变成"唤醒 → 听懂 → 回应"，
 运行在一台只有 CPU 的小主机上。
 
-目标是天猫精灵那种响应速度，加上大模型的智能：简单指令（報時、計時、天氣、音量……）走本地规则，
-零延迟、可离线；说法灵活的指令交给一次 flash 级模型的 function calling（约一秒）；闲聊问答交给对话模型
-流式回答；要动手做事的任务交给 catman。每一回合都记日志、自动标出 bad case，让 catman 定期把 bad case
-变成更好的规则——**规则越用越准，不用人盯着**。
+支持两条语音路径，都在本机检测唤醒词、判断句子边界、执行动作和控制扬声器。
+
+- **Gemini 4 Live 粤语沉浸模式**适合内存紧张的小主机。唤醒后边听边发送原声，普通话指令先教粤语说法，
+  收到粤语指令再调用本机工具。本机追问参数时，可以直接用普通话补答，例如「三分钟」。
+  支持插话和连续调用工具，回复用 Edge TTS 的香港粤语音色播放。
+- **本地识别模式**沿用 SenseVoice / WeNet 和 YAML 规则，按需接入文本模型和 catman。
+  未显式开启 Live 时使用这条路径。下图展示本地识别流程。
 
 ```
 拾音设备 ─► 采集(16 kHz · 80 ms/帧) ─► 唤醒词「小貓人」 ─► 端点检测(silero VAD) ─► 粤语识别(SenseVoice)
@@ -33,11 +36,39 @@
 | `catman_io.dialog` / `pipeline` | 对话状态机与整条流水线（`catman-io run`） | ✅ |
 | `catman_io.journal` / `api` | 回合日志、bad case 标记、复盘包、给 catman 的 HTTP API | ✅ |
 | `catman_io.webdemo` | 浏览器页面：测唤醒词、收集录音样本；对话 demo 页用浏览器麦克风与扬声器跑整条管线 | ✅ |
-| `catman_io.stream` | 把音频流推给 live 模型 | 🚧 接口已定 |
+| `catman_io.stream` | Gemini Live 原声推流、粤语教学、工具调用、打断和多轮对话 | ✅ |
 
 ## 快速开始
 
 需要 Python 3.10 或 3.11（openWakeWord 依赖的 tflite-runtime 没有更高版本的轮子）。
+
+### Gemini Live 和浏览器麦克风
+
+默认用 `gemini-4-live`。在项目根目录将 AI Studio 的原始密钥保存为 `gemini-aistudio-apikey.txt`，只放一行密钥。
+也可以用环境变量 `GEMINI_API_KEY` 或 `GEMINI_API_KEY_FILE` 指定密钥或文件路径。
+
+```bash
+pip install -e ".[live,tts,demo]"
+catman-io setup
+python scripts/wakeword_model.py pull
+export HTTPS_PROXY=http://127.0.0.1:8001   # 需要代理时填写本机 HTTP 代理的实际端口
+catman-io webdemo -c config.live.yaml
+```
+
+打开 [对话页](http://127.0.0.1:8765/dialog)，点「开始」，允许麦克风访问。叫「小貓人」或按「按钮唤醒」。
+可以先用普通话说「帮我计时十分钟」，听完示范后改用粤语说「唔該幫我計五分鐘呀」。
+页面会显示字幕、实际调用的工具和响应耗时。要用本机声卡，再装 `audio` 扩展，运行
+`catman-io run -c config.live.yaml`。已有 USB 试用环境可以用 [SSH 启动脚本](deploy/live/README.md)。
+
+[Live 配置](config.live.yaml)开启了[文字记忆](docs/live.md#文字记忆)。聊天历史存入 `data/live/history.jsonl`，
+最多 30 天、1 MiB。短期和长期记忆单独存入 `data/live/memories.jsonl`。同一目录的使用者共享明文记录。
+新会话会把有效记忆和近 24 小时内最多 3 轮聊天发给 Google 供参考。查询历史时还会发送匹配片段。
+`live.memory.recent_turns: 0` 可关闭近期聊天的自动导入，`live.memory.enabled: false` 可停用两份文件和记忆工具。
+回合日志、录音保存和本地管理 API 默认关闭。浏览器音频会持续传到运行
+catman-io 的主机做唤醒判断，主机只把唤醒后的语句、插话和跟进语音送给 Google，合成文字会发给
+Microsoft。详见 [Live 使用说明](docs/live.md)，包括模式选择、配额、缓存、调试和误识别限制。
+
+### 本地识别
 
 ```bash
 pip install -e ".[audio,asr,tts,demo]"   # audio 要系统有 PortAudio（apt install libportaudio2）
@@ -58,6 +89,7 @@ catman-io run -c config.yaml
 | 命令 | 用途 |
 |---|---|
 | `catman-io run` | 整条流水线（`--wav/--out` 用文件代替麦克风 / 扬声器；`--no-tts`、`--no-asr`、`--no-api`） |
+| `catman-io run --live` / `catman-io webdemo --live` | 单次启用 Live，沿用其余配置。用 `--no-asr` 可同时停用本地识别和 Live |
 | `catman-io listen` | 只跑前半段：唤醒 → 切句 → 存 WAV → 识别，在设备上调阈值用 |
 | `catman-io wake` / `wake-file` / `webdemo` | 唤醒词：实时仪表 / 离线检测 / 浏览器页面 |
 | `catman-io asr 录音.wav` | 试识别器（`--backend sensevoice\|wenet_yue`） |
@@ -68,12 +100,12 @@ catman-io run -c config.yaml
 | `catman-io flywheel export` / `nudge` / `ack` | 导出复盘、叫 catman 来处理、记游标 |
 | `catman-io setup [--asr NAME] [--list-asr]` / `devices` | 模型与设备 |
 
-## 它怎么响应得快
+## 本地识别的响应流程
 
 一句「查天气」从说完到听见第一个字，大头在端点检测的尾静音（0.6 s）、识别（取决于 CPU 和句长）和
 合成首包，不在意图判断。所以：
 
-- 规则命中的回复**零延迟**，固定短语启动时预先合成进缓存；
+- 规则命中后直接执行动作，固定短语启动时预先合成进缓存；
 - 只有规则没中才问 LLM，一次 function calling，超时（默认 4 s）就落到对话模型；
 - 对话模型流式回答，第一句到了就开口；思考超过 1.5 s 先给一声提示音；
 - 回答完后几秒是免唤醒的跟进窗口，播报中随时可用唤醒词打断。
@@ -203,8 +235,8 @@ catman-io webdemo -c config.yaml --open    # 对话 demo 页要按配置组装�
 - `/dialog`（对话 demo）：浏览器麦克风与扬声器接上整条管线——说「小貓人」→ 听到"叮"→ 说话 → 识别 → 应答 → 合成的回复
   在浏览器里播出来；页面上能看到状态在 待唤醒 → 聆听中 → 思考中 → 播报中 → 跟进 之间流转，每回合的识别文本、
   命中的意图、回复和各段延迟（唤醒后多久开口、说完到出声、全程）。"按钮唤醒"不用喊唤醒词，播报中按下就是打断。
-  和设备上 `catman-io run` 是同一套部件，只是音频进出换成了浏览器；识别要先 `catman-io setup --asr`，
-  合成走 edge-tts 要联网，规则没命中时接了 `brain.llm` 才会闲聊。
+  和设备上 `catman-io run` 共用同一套部件。Live 可直接闲聊，本地识别需先 `catman-io setup --asr`，
+  再按需配置 `brain.llm`。两个模式的 Edge TTS 都要联网。
 
 浏览器只允许 `http://localhost` 或 https 页面用麦克风，在别的机器上开页面要走 SSH 隧道
 （`ssh -L 8765:127.0.0.1:8765 <主机>`）。
@@ -220,7 +252,7 @@ catman-io webdemo -c config.yaml --open    # 对话 demo 页要按配置组装�
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -e ".[dev,train,audio,asr,tts,demo]"
+pip install -e ".[dev,train,audio,asr,tts,demo,live]"
 catman-io setup
 python scripts/wakeword_model.py pull                    # 没有模型时相关测试会跳过
 ruff check catman_io training tests && pytest -q
@@ -234,4 +266,5 @@ CATMAN_IO_TEST_ASR_ROOT=data/models/asr pytest -q tests/test_asr.py   # 有识�
 2. ✅ 回合日志与 bad case 飞轮、给 catman 的 HTTP API 与技能
 3. 用真人录音重训唤醒词；在目标设备上校准阈值与端点参数
 4. catman 侧 voice 渠道，让 delegate 的结果直接从扬声器出来（协议草案见 integrations/catman/README.md）
-5. 网页 demo 扩成整条流水线；音频流推送给 live 模型；离线粤语 TTS；智能家居预置意图
+5. ✅ 网页 demo 的完整对话管线、Gemini Live 推流和粤语教学
+6. 离线粤语 TTS、智能家居预置意图

@@ -24,8 +24,7 @@ from . import ActionContext, ActionResult
 
 log = logging.getLogger(__name__)
 
-_PLACEHOLDER = re.compile(r"(?<!\$)\{([a-zA-Z_][\w.]*)(?:\|([^}]*))?\}")
-_ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_PLACEHOLDER = re.compile(r"(?<!\$)\{([a-zA-Z_][\w.]*)(?:\|([^}]*))?\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def _lookup(ctx: dict[str, Any], path: str) -> Any:
@@ -43,7 +42,10 @@ def _lookup(ctx: dict[str, Any], path: str) -> Any:
 
 
 def render(template: str, ctx: dict[str, Any]) -> str:
+    # 只解释受信任的配置模板。槽位、转写或工具结果里的 ${...} 不能再当作环境变量展开。
     def sub(m: re.Match[str]) -> str:
+        if m.group(3):
+            return os.environ.get(m.group(3), "")
         value = _lookup(ctx, m.group(1))
         if value is None or value == "":
             return m.group(2) if m.group(2) is not None else ""
@@ -51,8 +53,7 @@ def render(template: str, ctx: dict[str, Any]) -> str:
             value = int(value)
         return str(value)
 
-    out = _PLACEHOLDER.sub(sub, template)
-    return _ENV.sub(lambda m: os.environ.get(m.group(1), ""), out)
+    return _PLACEHOLDER.sub(sub, template)
 
 
 def render_value(value: Any, ctx: dict[str, Any]) -> Any:

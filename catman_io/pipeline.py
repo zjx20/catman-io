@@ -12,6 +12,7 @@ FOLLOWUP 时尽快喂，在等 worker（THINKING / SPEAKING）时按真实节奏
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import queue
 import threading
@@ -20,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -51,7 +52,11 @@ from catman_io.tts.speaker import Speaker
 from catman_io.vad import SileroVAD
 from catman_io.wakeword import Detection, WakeWordDetector
 
+if TYPE_CHECKING:
+    from catman_io.stream.session import LiveWorker
+
 log = logging.getLogger(__name__)
+_prewarm_lock = threading.Lock()
 
 ERROR_PHRASE = "唔好意思，出咗啲問題。"
 
@@ -139,6 +144,7 @@ class VoicePipeline:
         timers: Any = None,
         clock_ref: ClockRef | None = None,
         api: Any = None,
+        live: LiveWorker | None = None,
     ):
         self.cfg = cfg
         self.frames = frames
@@ -153,7 +159,8 @@ class VoicePipeline:
         self.stop_source = stop_source
         self.realtime = realtime
         self.max_seconds = max_seconds
-        self.dialog = Dialog(cfg.dialog, cfg.vad)
+        self.live = live
+        self.dialog = Dialog(cfg.dialog, cfg.vad, live=cfg.live if live else None)
         self.file_mode = isinstance(frames, WavFrames)
         self.frames_seen = 0
         self.clock = clock or (self._audio_clock if self.file_mode else time.monotonic)
@@ -165,12 +172,13 @@ class VoicePipeline:
         self.timers = timers
         self.api = api  # ApiServer，run() 时启动、结束时停
         self.events: queue.Queue[Event] = queue.Queue()
-        self.jobs: queue.Queue[tuple[str, Turn, Any] | None] = queue.Queue()
+        self.jobs: queue.Queue[tuple[str, Turn | None, Any] | None] = queue.Queue()
         ring_frames = max(1, int(cfg.dialog.wake_context_seconds / FRAME_SECONDS))
         self._ring: deque[np.ndarray] = deque(maxlen=ring_frames)
         self._stop = threading.Event()
         self._worker_busy = False
         self._force_wake = False
+        self._stop_speaking = threading.Event()
         # 最近一帧的状态 / 唤醒分数 / 人声概率，给网页 demo 之类的旁观者看（每帧整体替换，读的一方不用加锁）
         self.meter: dict[str, Any] = {"state": self.dialog.state.value, "wake": 0.0, "vad": 0.0}
         self._worker = threading.Thread(target=self._worker_loop, name="responder", daemon=True)
@@ -187,6 +195,10 @@ class VoicePipeline:
     def wake_now(self) -> None:
         """下一帧当作听到了唤醒词（按钮唤醒 / 测试用）；可以从别的线程调。"""
         self._force_wake = True
+
+    def stop_speaking(self) -> None:
+        self._stop_speaking.set()
+        self.speaker.stop()
 
     def status(self) -> dict[str, Any]:
         return {
@@ -228,6 +240,10 @@ class VoicePipeline:
             if not dets:
                 dets = [Detection("manual", 1.0, self.detector.stream_time, time.time())]
         cmds = []
+        previous_state = self.dialog.state
+        if self._stop_speaking.is_set():
+            self._stop_speaking.clear()
+            cmds += self.dialog.stop(now)
         if self.timers is not None:
             for t in self.timers.poll(now):
                 self.events.put(TimerFired(t))
@@ -240,6 +256,13 @@ class VoicePipeline:
         cmds += self.dialog.on_frame(now, frame, dets, prob)
         for cmd in cmds:
             self._execute(cmd, now)
+        if self.live:
+            if self.dialog.state == State.LISTENING and self.dialog.turn:
+                audio = self.dialog.endpointer.take_audio()
+                if audio is not None:
+                    self.jobs.put(("live", self.dialog.turn, audio))
+            elif self.dialog.state == State.IDLE and previous_state != State.IDLE:
+                self.jobs.put(("park", None, None))
         score = max(self.detector.last_scores.values()) if self.detector.last_scores else 0.0
         self.meter = {"state": self.dialog.state.value, "wake": score, "vad": prob}
         if self.on_status is not None:
@@ -257,10 +280,17 @@ class VoicePipeline:
             if self._ring:
                 cmd.turn.wake_audio = np.concatenate(list(self._ring))
             log.info("turn %s start (gen %d, followup=%s)", cmd.turn.id, cmd.turn.gen, cmd.turn.followup)
+            if self.live and cmd.turn.kind == "voice":
+                self.jobs.put(("live", cmd.turn, None))
         elif isinstance(cmd, Transcribe):
             self.jobs.put(("transcribe", cmd.turn, None))
         elif isinstance(cmd, Cancel):
             cmd.turn.cancelled.set()
+            self.speaker.set_gen(None)
+            if self.live:
+                self.live.cancel(cmd.turn)
+                if not (self.dialog.turn and self.dialog.turn.barge_in):
+                    self.jobs.put(("disconnect", None, True))
             self.responder.cancel()
             self.speaker.stop()
         elif isinstance(cmd, StopSpeaking):
@@ -278,10 +308,15 @@ class VoicePipeline:
         return False
 
     def _shutdown(self) -> None:
+        self._stop.set()
         if self.stop_source is not None:
             self.stop_source()
         if self.dialog.turn is not None:
             self.dialog.turn.cancelled.set()
+            if self.live:
+                self.live.cancel(self.dialog.turn)
+                self.speaker.set_gen(None)
+                self.speaker.stop()
         self.jobs.put(None)
         self._worker.join(timeout=5.0)
         self.speaker.wait(timeout=2.0)
@@ -292,22 +327,47 @@ class VoicePipeline:
     # ---- worker 线程 ----
 
     def _worker_loop(self) -> None:
+        park = False
         while True:
-            job = self.jobs.get()
+            job = self.live.wait_for_job(self.jobs.get) if park and self.live else self.jobs.get()
+            park = False
             if job is None:
+                if self.live:
+                    self.live.close(shutdown=True)
                 return
             kind, turn, arg = job
             self._worker_busy = True
             try:
-                if kind == "transcribe":
+                if kind == "park":
+                    park = True
+                    continue
+                if kind == "disconnect" and self.live:
+                    self.live.close(abort=arg)
+                    continue
+                assert turn is not None
+                if kind == "live" and self.live:
+                    session = self.live.session
+                    if (
+                        arg is not None
+                        and self.cfg.live.prewarm_clock
+                        and not session.sent
+                        and not session.failed
+                        and not turn.cancelled.is_set()
+                        and hasattr(self.tts, "prepare_clock")
+                    ):
+                        from catman_io.actions.builtin import time_reply
+
+                        self.tts.prepare_clock(time_reply(session.responder.ctx.now()))
+                    self.live.feed(turn, arg)
+                elif kind == "transcribe":
                     self._do_transcribe(turn)
                 elif kind == "deliver":
                     self._do_deliver(turn)
                 elif kind == "finish":
                     self._do_finish(turn, arg)
             except Exception:  # noqa: BLE001
-                log.exception("worker job %s failed for turn %s", kind, turn.id)
-                if kind != "finish":
+                log.exception("worker job %s failed for turn %s", kind, turn.id if turn else "-")
+                if turn is not None and kind != "finish":
                     self.events.put(TurnFailed(turn.id, "worker error"))
             finally:
                 self._worker_busy = not self.jobs.empty()
@@ -343,6 +403,15 @@ class VoicePipeline:
     def _do_transcribe(self, turn: Turn) -> None:
         if turn.cancelled.is_set() or turn.audio is None:
             return
+        if self.live:
+            live = self.live
+
+            async def speak_live(text: str, progress: bool) -> None:
+                await self._speak_live(turn, text, progress)
+
+            self._respond(turn, lambda _: live.respond(turn, speak_live))
+            self.last_text = turn.info.get("asr_text", "")
+            return
         t0 = time.perf_counter()
         transcript = self.asr.transcribe(turn.audio) if self.asr is not None else Transcript("")
         turn.info["asr_seconds"] = time.perf_counter() - t0
@@ -357,6 +426,53 @@ class VoicePipeline:
             self.events.put(TranscriptEmpty(turn.id))
             return
         self._respond(turn, lambda speak: self.responder.respond(turn, transcript, speak))
+
+    async def _speak_live(self, turn: Turn, text: str, progress: bool) -> None:
+        """边收 Live 事件边合成。每次放音前检查回合，打断时取消网络请求。"""
+        started = bool(turn.info.get("reply_text"))
+
+        def play(pcm: np.ndarray) -> None:
+            nonlocal started
+            if progress and turn.info.get("live_audio_started"):
+                return
+            if turn.cancelled.is_set() or not self.speaker.say(pcm, gen=turn.gen, progress=progress):
+                raise asyncio.CancelledError
+            if not progress and not started:
+                started = True
+                turn.info["live_audio_started"] = True
+                self.events.put(ReplyStarted(turn.id))
+
+        for sentence in split_sentences(clean_for_speech(text)):
+            if turn.cancelled.is_set():
+                return
+            if self.tts is not None and not turn.info.get("live_tts_failed"):
+                t0 = time.perf_counter()
+                try:
+                    if hasattr(self.tts, "synthesize_async"):
+                        from catman_io.tts.edge import LiveSpeech
+
+                        audio = LiveSpeech(play)
+                        if progress:
+                            # 等待提示可能被正文抢先取消。整句就绪才播，避免只说半句。
+                            audio.push(await self.tts.synthesize_async(sentence))
+                        else:
+                            await self.tts.synthesize_async(sentence, cache=False, on_audio=audio.push)
+                        audio.finish()
+                    else:
+                        play(await asyncio.to_thread(self.tts.synthesize, sentence))
+                except Exception as exc:
+                    log.warning("Live TTS failed: %s", type(exc).__name__)
+                    if progress:
+                        return
+                    turn.info["error"] = "Live TTS failed"
+                    turn.info["live_tts_failed"] = True
+                turn.info["tts_seconds"] = turn.info.get("tts_seconds", 0.0) + time.perf_counter() - t0
+            if progress:
+                turn.info["live_progress"] = True
+            else:
+                if self.tts is None and not turn.info.get("reply_text"):
+                    self.events.put(ReplyStarted(turn.id))
+                turn.info["reply_text"] = turn.info.get("reply_text", "") + sentence
 
     def _do_deliver(self, turn: Turn) -> None:
         self._respond(turn, lambda speak: self.responder.deliver(turn, speak))
@@ -377,15 +493,16 @@ class VoicePipeline:
         if turn.cancelled.is_set():
             return
         self.speaker.wait(timeout=120.0)
-        if "reply_text" in turn.info:
-            self.events.put(ReplyDone(turn.id, followup=resp.followup))
-        elif resp.ok:
+        if self.live and turn.kind == "voice" and turn.info.get("error"):
+            self.events.put(TurnFailed(turn.id, turn.info["error"]))
+        elif resp.ok or "reply_text" in turn.info:
             self.events.put(ReplyDone(turn.id, followup=resp.followup))  # 有动作无话说
         else:
             self.events.put(TurnFailed(turn.id, resp.error or "no reply"))
 
     def _do_finish(self, turn: Turn, status: str) -> None:
-        turn.info["t_first_audio"] = self.speaker.first_audio.get(turn.gen)
+        turn.info["t_first_audio"] = self.speaker.first_audio.pop(turn.gen, None)
+        turn.info["t_progress"] = self.speaker.first_progress.pop(turn.gen, None)
         self.turns_done += 1
         log.info("turn %s ended: %s %s", turn.id, status, _latency_summary(turn))
         if self.on_turn is not None:
@@ -428,6 +545,11 @@ def build_pipeline(
     from catman_io.tts.speaker import ListOutput, SoundDeviceOutput, WavOutput
 
     clock_ref = ClockRef()
+    socket = None
+    if cfg.live.enabled:
+        from catman_io.stream.gemini import GeminiSocket
+
+        socket = GeminiSocket(cfg.live)
 
     w = cfg.wakeword
     detector = WakeWordDetector(
@@ -439,7 +561,7 @@ def build_pipeline(
     )
     vad = SileroVAD(threads=cfg.vad.threads)
     asr = None
-    if cfg.asr.backend != "none":
+    if socket is None and cfg.asr.backend != "none":
         try:
             from catman_io.asr import create_recognizer
 
@@ -471,12 +593,17 @@ def build_pipeline(
 
         responder = build_responder(cfg, speaker=speaker, journal=journal, clock=clock_ref)
         timers = responder.ctx.timers
-        if tts is not None and hasattr(tts, "prewarm"):
-            threading.Thread(target=_prewarm, args=(tts, responder), name="tts-prewarm", daemon=True).start()
+    live = None
+    if socket is not None:
+        from catman_io.stream.session import LiveSession, LiveWorker
+
+        live = LiveWorker(LiveSession(responder, socket))
     user_on_turn = on_turn
     writer = JournalWriter(journal, cfg) if journal is not None else None
 
     def on_turn(turn: Turn, status: str) -> None:  # type: ignore[no-redef]
+        if live is not None and cfg.live.memory.enabled:
+            live.session.memory.remember(turn, status, live.session.responder.ctx.now())
         if writer is not None:
             try:
                 writer(turn, status)
@@ -512,7 +639,12 @@ def build_pipeline(
         max_seconds=max_seconds,
         timers=timers,
         clock_ref=clock_ref,
+        live=live,
     )
+    if tts is not None and hasattr(tts, "prewarm") and hasattr(responder, "ctx"):
+        threading.Thread(
+            target=_prewarm, args=(tts, cfg, pipe._stop), name="tts-prewarm", daemon=True
+        ).start()
     if api and cfg.api.enabled and hasattr(responder, "router"):
         try:
             from catman_io.api import ApiServer, make_app, resolve_api_token
@@ -530,11 +662,20 @@ def build_pipeline(
     return pipe
 
 
-def _prewarm(tts: Any, responder: Any) -> None:
-    """启动时把固定短语合成进缓存，让规则回复的首包接近零延迟。"""
+def _prewarm(tts: Any, cfg: Config, stop: threading.Event) -> None:
+    """只允许一个后台预热线程发请求，关闭页面后不再请求下一条，也不持有整条流水线。"""
     from catman_io import responder as r
 
     phrases = [ERROR_PHRASE, r.NO_BRAIN_PHRASE, r.BRAIN_ERROR_PHRASE, r.DELEGATED_PHRASE, r.NO_CATMAN_PHRASE]
+    if cfg.live.enabled:
+        from catman_io.stream.session import BUSY, PROGRESS, UNAVAILABLE, UNCLEAR
+        from catman_io.stream.tools import MEMORY_FORGOTTEN, MEMORY_SAVED, MEMORY_TEMPORARY, teaching_phrases
+
+        phrases = [PROGRESS, UNAVAILABLE, UNCLEAR, BUSY, ERROR_PHRASE]
+        if cfg.live.memory.enabled:
+            phrases += [MEMORY_SAVED, MEMORY_TEMPORARY, MEMORY_FORGOTTEN]
+        phrases += [f"好，{n}分鐘後叫你。" for n in ("五", "十", "三", "一", "十五", "二十")]
+        phrases += teaching_phrases()
     phrases += [
         "大聲咗。",
         "細聲咗。",
@@ -544,9 +685,13 @@ def _prewarm(tts: Any, responder: Any) -> None:
         "要計幾耐呀？",
         "時間到喇",
     ]
+    if not _prewarm_lock.acquire(blocking=False):
+        return
     try:
-        n = tts.prewarm(phrases)
+        n = tts.prewarm(t for t in phrases if not stop.is_set())
         if n:
             log.info("tts prewarm: %d phrase(s) synthesized", n)
     except Exception as e:  # noqa: BLE001
         log.warning("tts prewarm failed: %s", e)
+    finally:
+        _prewarm_lock.release()

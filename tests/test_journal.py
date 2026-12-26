@@ -10,7 +10,8 @@ from catman_io.journal.review import build_review, read_ack, render_markdown, wr
 
 
 def test_journal_write_amend_records_and_audio(tmp_path):
-    clock = {"t": 1_700_000_000.0}
+    # 日志按本地日期分文件。固定在当地中午，避免香港时区已经是次日。
+    clock = {"t": time.mktime((2023, 11, 14, 12, 0, 0, 0, 0, -1))}
     j = Journal(tmp_path, clock=lambda: clock["t"])
     j.write({"turn_id": "a", "text": "x", "flags": []})
     clock["t"] += 5
@@ -214,3 +215,19 @@ def test_review_groups_and_ack(tmp_path):
     write_ack(j, 200.0)
     assert read_ack(j) == 200.0
     assert build_review(j)["count"] == 0 and build_review(j, include_acked=True)["count"] == 2
+
+
+def test_live_progress_and_time_to_answer_are_separate():
+    t = Turn("t", 1, t_speech_end=3.0)
+    t.info.update(
+        tier="live",
+        live_model="gemini-live-1",
+        t_progress=5.0,
+        t_first_audio=7.1,
+        t_brain_first=5.5,
+        live_progress=True,
+        asr_text="今日幾號",
+    )
+    record = build_record(t, "ok")
+    assert record["lat_progress_ms"] == 2000 and record["lat_first_audio_ms"] == 4100
+    assert record["lat_live_ms"] == 2500 and flags_of(record)[0] == ["slow"]

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from importlib.util import find_spec
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -82,6 +83,8 @@ def create_synthesizer(cfg: Config) -> Synthesizer | None:
         return None
     if cfg.tts.backend != "edge":
         raise ValueError(f"unknown tts backend {cfg.tts.backend!r}")
+    if any(find_spec(name) is None for name in ("edge_tts", "soundfile", "scipy")):
+        raise RuntimeError("missing Edge TTS dependencies: pip install 'catman-io[tts]'")
     from .edge import EdgeTTS
 
     return EdgeTTS(

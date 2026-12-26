@@ -237,21 +237,34 @@ def cmd_listen(args) -> int:
     return 0
 
 
+def _voice_config(args) -> Config:
+    cfg = Config.load(args.config)
+    if args.no_tts:
+        cfg.tts.backend = "none"
+    if args.no_asr:
+        cfg.asr.backend = "none"
+        cfg.live.enabled = False
+    elif args.live:
+        cfg.live.enabled = True
+    if cfg.live.enabled:
+        from catman_io.stream.gemini import read_key
+
+        read_key(cfg.live)
+        print(f"Gemini Live ({cfg.live.model}, {cfg.live.mode}): streaming speech after wake")
+    return cfg
+
+
 def cmd_run(args) -> int:
     """整条管线：唤醒 → 聆听 → 识别 → 应答 → 播报。"""
     from catman_io.pipeline import build_pipeline
 
-    cfg = Config.load(args.config)
+    cfg = _voice_config(args)
     if args.threshold is not None:
         cfg.wakeword.threshold = args.threshold
     if args.device is not None:
         cfg.audio.device = args.device
     if args.channel is not None:
         cfg.audio.channel = args.channel
-    if args.no_tts:
-        cfg.tts.backend = "none"
-    if args.no_asr:
-        cfg.asr.backend = "none"
     quiet = args.wav is not None and not args.status
 
     def status(line: str) -> None:
@@ -499,11 +512,7 @@ def cmd_say(args) -> int:
 def cmd_webdemo(args) -> int:
     from catman_io.webdemo.server import run
 
-    cfg = Config.load(args.config)
-    if args.no_tts:
-        cfg.tts.backend = "none"
-    if args.no_asr:
-        cfg.asr.backend = "none"
+    cfg = _voice_config(args)
     w = cfg.wakeword
     run(
         host=args.host,
@@ -577,7 +586,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-seconds", type=float, help="最多跑多少秒（按音频时钟）")
     p.add_argument("--status", action="store_true", help="--wav 时也打印状态行")
     p.add_argument("--no-tts", action="store_true", help="不合成不出声，只打日志")
-    p.add_argument("--no-asr", action="store_true", help="不识别（只验证唤醒与切句）")
+    voice = p.add_mutually_exclusive_group()
+    voice.add_argument("--live", action="store_true", help="唤醒后推送原声给 Gemini Live，跳过本地 ASR")
+    voice.add_argument("--no-asr", action="store_true", help="不识别也不推流（只验证唤醒与切句）")
     p.add_argument("--no-api", action="store_true", help="不开本机 HTTP API")
     p.set_defaults(fn=cmd_run)
 
@@ -637,7 +648,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--record-dir", type=Path, default=Path("data/recordings"), help="保存录音的目录")
     p.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
-    p.add_argument("--no-asr", action="store_true", help="对话页不识别（只看端点切句）")
+    voice = p.add_mutually_exclusive_group()
+    voice.add_argument("--live", action="store_true", help="对话页唤醒后推送原声给 Gemini Live")
+    voice.add_argument("--no-asr", action="store_true", help="对话页不识别也不推流（只看端点切句）")
     p.add_argument("--no-tts", action="store_true", help="对话页不合成（回复只显示文字）")
     p.set_defaults(fn=cmd_webdemo)
 

@@ -112,7 +112,8 @@ class Speaker:
         self.clock = clock
         self.current_gen: int | None = None
         self.first_audio: dict[int, float] = {}
-        self._q: deque[tuple[int | None, np.ndarray]] = deque()
+        self.first_progress: dict[int, float] = {}
+        self._q: deque[tuple[int | None, np.ndarray, bool]] = deque()
         self._cv = threading.Condition()
         self._busy = False
         self._closing = False
@@ -122,16 +123,17 @@ class Speaker:
     # ---- 主线程 / worker 线程调用 ----
 
     def set_gen(self, gen: int | None) -> None:
-        self.current_gen = gen
+        with self._cv:
+            self.current_gen = gen
 
-    def say(self, pcm: np.ndarray, gen: int | None = None) -> bool:
-        """排队播放；gen 不是当前回合就丢掉（返回 False）。"""
-        if gen is not None and gen != self.current_gen:
-            return False
+    def say(self, pcm: np.ndarray, gen: int | None = None, *, progress: bool = False) -> bool:
+        """排队播放；gen 不是当前回合就丢掉。安抚语单独计时，不能掩盖正文延迟。"""
         pcm = to_int16(pcm)
         with self._cv:
+            if self._closing or (gen is not None and gen != self.current_gen):
+                return False
             for i in range(0, len(pcm), self.blocksize):
-                self._q.append((gen, pcm[i : i + self.blocksize]))
+                self._q.append((gen, pcm[i : i + self.blocksize], progress))
             self._cv.notify_all()
         return True
 
@@ -188,9 +190,10 @@ class Speaker:
                     log.exception("speaker keepalive write failed")
                     time.sleep(0.02)
                 continue
-            gen, block = item
-            if gen is not None and gen not in self.first_audio:
-                self.first_audio[gen] = self.clock()
+            gen, block, progress = item
+            first = self.first_progress if progress else self.first_audio
+            if gen is not None and gen not in first:
+                first[gen] = self.clock()
             if self.volume != 1.0:
                 block = np.clip(block.astype(np.float32) * self.volume, -32768, 32767).astype(np.int16)
             try:

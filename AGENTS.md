@@ -8,14 +8,14 @@ catman（https://github.com/zjx20/catman）的语音输入输出组件：粤语�
 跑在一台只有 CPU 的小主机上，音频设备自带远场拾音与降噪。Python 3.10/3.11。
 整条流水线已经能跑：唤醒词「小貓人」→ silero 端点检测 → sherpa-onnx 粤语识别 → 三层意图
 （YAML 规则 → LLM function calling → 对话模型 / delegate 给 catman）→ 动作 → edge-tts 合成 → 扬声器；
-每回合写日志、自动标 bad case，本机 HTTP API 让 catman 改规则并热加载。`catman_io.stream`（推流给 live 模型）
-只有接口。
+可按回合写日志、标 bad case，本机 HTTP API 让 catman 改规则并热加载。
+`catman_io.stream` 还有一条 Gemini Live 路径，保留本地唤醒、端点、动作和 Edge TTS，跳过本地 ASR 与两个文本 LLM。
 
 ## 常用命令
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # 训练 / 测试需要，用 CPU 版
-pip install -e ".[dev,train,audio,asr,tts,demo]"
+pip install -e ".[dev,train,audio,asr,tts,demo,live]"
 catman-io setup [--asr]              # 下载 openWakeWord 基础模型（tests 需要）；--asr 再下识别模型（170 MB）
 python scripts/wakeword_model.py pull   # 从 models/wakeword/<版本> 分支取唤醒词模型（代码分支里没有模型文件）
 ruff check catman_io training tests && pytest -q
@@ -23,6 +23,9 @@ CATMAN_IO_NETWORK_TESTS=1 pytest -q -m network                   # 联网测试�
 CATMAN_IO_TEST_ASR_ROOT=data/models/asr pytest -q tests/test_asr.py  # 有识别模型时跑真识别
 
 catman-io run -c config.yaml                          # 整条流水线；--wav in.wav --out out.wav 离线跑
+catman-io webdemo -c config.live.yaml                 # /dialog 用浏览器麦克风测试 Gemini Live
+pytest -q tests/test_gemini.py tests/test_live.py tests/test_live_memory.py  # 本机回环 WebSocket 和假事件，不用真实 API
+pytest -q tests/test_live_stress.py                   # 压测驱动的离线测试
 catman-io listen --wav tests/data/xxx.wav --no-asr    # 只跑唤醒 → 切句
 catman-io intent parse "聽日會唔會落雨" / intent test / intent lint
 catman-io journal list --bad / journal review
@@ -58,7 +61,26 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
 - **线程模型**（`pipeline.py`）：主线程跑帧循环，每帧过唤醒检测与 VAD，喂 `dialog.Dialog`（纯状态机，只有主线程碰）
   并执行它吐出的命令；worker 线程做识别 / 应答 / 合成，通过事件队列汇报；Speaker 自带写线程；API 在自己的 loop 线程。
   回合有 `gen` 代号与 `cancelled` 标志，`speaker.say(pcm, gen)` 丢弃过期回合的音频——打断靠这个，别绕过它。
-  `--wav` 模式时钟是"帧数 × 80 ms"，等 worker 时按真实节奏喂帧。
+  `--wav` 模式时钟是"帧数 × 80 ms"，等 worker 时按真实节奏喂帧。测 Live 实际延迟加 `--realtime`。
+- **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）仅在 `--live` 或 `live.enabled` 时读取密钥。
+  默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
+  显式选择 `gemini-live-1` 时走 Live Interactions。两者不可混用握手格式或自动切换。
+  `api_key_env` 指向环境变量，其次读对应的 `*_FILE`，默认还可读当前目录的 `gemini-aistudio-apikey.txt` 原文。
+  禁止输出密钥、请求头和原始服务端错误。Live 使用 `aiohttp`（`live` 扩展），遵守 HTTPS_PROXY 和 NO_PROXY。
+  只发送 `Endpointer.take_audio()` 已确认的 PCM，收口补齐尾帧，不能发送 `wake_audio`。待机只保活，达到
+  `idle_seconds` 断开。发完 `activity_end` 后不能自动重试动作。扬声器只播本机 TTS，模型的音频直接丢弃。
+  `max_turns: 0` 默认不按轮数换连接。Gemini 4 Live 使用服务端滑动窗口。
+  `history_turns` 和 `history_chars` 管意外换连接时保留的文字。只保留已完成的轮次，
+  临时断网保留历史，待机到期或结束会话清空。用量事件不含原始数据，不要把各轮 `promptTokenCount` 累加当作 TPM。
+  `live.memory.enabled` 独立控制 `stream/memory.py` 的文字记忆，基础配置关闭，`config.live.yaml` 开启。
+  已完成的语音问答写 `<data_dir>/history.jsonl`，按天和字节清理。`history_search` 用关键词或 RE2 正则返回有限片段。
+  `memory_update` 修改 `memories.jsonl` 的短期和长期记忆，修改长期或删除必须有本轮明确请求，不能从历史推断授权。
+  只在建连时通过静默历史通道发送有效记忆和少量近期聊天，明确标注只供参考，禁止拼入系统提示或执行旧要求。
+  重连优先用当前会话的已完成回合，磁盘聊天不能用于补槽。查询或修改记忆后同轮只可答复。
+  本机在工具边界复核语种、请求类型、练习语境、有效参数和次数。沉浸模式新指令须由模型确认为粤语。
+  只有本机工具缺参追问后，紧接着的免唤醒答话可以用普通话补所问的单个结构化参数，仍须模型调用原工具。
+  `PendingSlot` 只留在当前连接，不从历史或口头追问恢复。不得靠转写命中规则直接执行动作。
+  测试默认走假服务，真实连接会消耗 API 项目额度。详见 `docs/live.md`。
 - **意图规则**：模式写在归一化后的文本上（`intent/normalize.py`：香港繁体、小写、无标点），`{槽位}` 展开成命名组，
   `{tail}` / `{polite}` 是宏；每个意图的 `examples` 必须全部命中本意图（`RuleSet.lint`），`negatives` 不得命中。
   内置规则在 `catman_io/intent/rules/builtin.yaml`，现场规则在 `<data_dir>/intent/rules/*.yaml`（同名覆盖，热加载）。
@@ -85,4 +107,6 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
 - edge-tts 在代理 / 自签 CA 环境下证书报错：设置 `SSL_CERT_FILE` 指向 CA bundle，`tts/edge.py` 与训练的 `tts.py` 都尊重它。
 - Python 3.12+ 装不上 openwakeword：是它依赖的 tflite-runtime 没有轮子，用 3.11。
 - `intent.llm.enabled` 打开但启动就报 `CATMAN_IO_LLM_API_KEY is not set`：故意的，密钥缺失要早失败。
+- Live 报 `rate limit` 时遵守返回的冷却时间。AI Studio 网页与 API 项目限额可能不同，不要循环重试。
+  `python -m scripts.live_stress` 使用真实项目额度，只提供模拟工具，不加载现场规则或操作设备。
 - catman 在 Docker 里连不上 API：`api.host` 要是 `0.0.0.0`，容器里用 `http://host.docker.internal:8766`。

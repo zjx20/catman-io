@@ -82,8 +82,12 @@ def _count(n: int) -> str:
 # ---- 动作 ----
 
 
+def time_reply(now: dt.datetime) -> str:
+    return f"而家{cantonese_time(now)}。"
+
+
 def act_time(intent: Intent, ctx: ActionContext) -> ActionResult:
-    return ActionResult(say=f"而家{cantonese_time(ctx.now())}。")
+    return ActionResult(say=time_reply(ctx.now()))
 
 
 def act_date(intent: Intent, ctx: ActionContext) -> ActionResult:

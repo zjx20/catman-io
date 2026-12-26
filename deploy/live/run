@@ -1,0 +1,25 @@
+#!/bin/sh
+# 按需运行。SSH 客户端将 HTTP 代理反向转到本机 127.0.0.1:18801，API 密钥只走标准输入。
+set -eu
+base=/mnt/usb/catman-io
+grep -qs ' /mnt/usb ' /proc/mounts || { echo 'USB not mounted' >&2; exit 1; }
+cd "$base"
+export DOCKER_CONFIG=$base/docker-cli TMPDIR=$base/tmp
+[ "$(docker info --format '{{.DockerRootDir}}')" = /mnt/usb/docker ] || exit 1
+[ "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 1048576 ] || exit 1
+case "${1:-}" in
+  wav) [ "$#" -eq 2 ] || exit 2 ;;
+  webdemo) [ "$#" -eq 1 ] || exit 2 ;;
+  *) echo 'Use scripts/live_usb.py from the client' >&2; exit 2 ;;
+esac
+exec docker run --rm -i --name catman-io-trial --pull=never --log-driver=none --network host \
+  --cap-drop=ALL --security-opt=no-new-privileges --read-only --pids-limit 48 --user 65534:65534 \
+  --memory=384m --cpu-shares=192 --cpus=1.15 \
+  -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=131072 \
+  -e PYTHONDONTWRITEBYTECODE=1 -e TMPDIR=/runtime -e HOME=/runtime -e TZ=Asia/Hong_Kong \
+  -e HTTPS_PROXY=http://127.0.0.1:18801 -e NO_PROXY=localhost,127.0.0.1,::1,speech.platform.bing.com \
+  -e PYTHONPATH=/live/app:/live/deps:/deps:/extra \
+  -v "$base/runtime:/runtime:rw" -w /runtime -v "$base/live:/live:ro" \
+  -v "$base/lib:/deps:ro" -v "$base/extra:/extra:ro" -v "$base/input:/input:ro" \
+  python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 \
+  nice -n 10 python -uB /live/start.py "$@"

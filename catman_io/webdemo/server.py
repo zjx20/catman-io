@@ -23,12 +23,13 @@ import time
 import wave
 from collections import deque
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 
 from catman_io.audio.frames import FRAME_SAMPLES, FRAME_SECONDS, SAMPLE_RATE
 from catman_io.config import Config
-from catman_io.wakeword import Detection, WakeWordDetector
+from catman_io.wakeword import Detection, WakeWordDetector, default_model_path
 
 log = logging.getLogger(__name__)
 
@@ -256,6 +257,37 @@ def make_app(
         return ws
 
     app = web.Application()
+    if cfg and cfg.live.enabled:
+        # 两个页面的每个连接都会独立加载 ONNX。在事件循环内先占名额，防止多标签同时冷启动。
+        active = 0
+        limit = cfg.live.web_max_clients
+
+        @web.middleware
+        async def guard_audio(request, handler):
+            nonlocal active
+            if request.path not in ("/ws", "/ws/dialog"):
+                return await handler(request)
+            if "Origin" in request.headers:
+                try:
+                    origin = urlsplit(request.headers["Origin"])
+                    valid = origin.scheme in ("http", "https") and origin.netloc == request.host
+                except ValueError:
+                    valid = False
+                if not valid:
+                    raise web.HTTPForbidden(text="Live demo requires a same-origin WebSocket")
+            if limit and active >= limit:
+                ws = web.WebSocketResponse()
+                await ws.prepare(request)
+                await ws.send_json({"type": "error", "message": "Live demo is busy", "code": "busy"})
+                await ws.close()
+                return ws
+            active += 1
+            try:
+                return await handler(request)
+            finally:
+                active -= 1
+
+        app.middlewares.append(guard_audio)
     app.router.add_get("/", index)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/recordings", recordings)
@@ -284,8 +316,13 @@ def run(
     except ImportError as e:
         raise SystemExit("aiohttp not installed: `pip install catman-io[demo]`") from e
 
-    # 先建一次检测器：基础模型没下载 / 模型文件不对，这里就报错，而不是等浏览器连上来
-    WakeWordDetector(model_paths, threshold=threshold, patience=patience, cooldown=cooldown)
+    if cfg and cfg.live.enabled:
+        # Live 在小内存设备上只检查路径，等浏览器真正连接再加载一次 ONNX。
+        for path in model_paths or cfg.wakeword.models or [default_model_path()]:
+            if not Path(path).is_file():
+                raise FileNotFoundError(path)
+    else:
+        WakeWordDetector(model_paths, threshold=threshold, patience=patience, cooldown=cooldown)
     app = make_app(model_paths, threshold, patience, cooldown, vad_threshold, record_dir, cfg=cfg)
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
     print(f"webdemo: open {url}  (wake-word test)  or  {url}dialog  (full dialog demo)")

@@ -10,6 +10,9 @@
                   playCtx: null, gain: null, nextTime: 0, sources: [], volume: 0.8,
                   hello: null, curState: 'idle', stateSince: 0, turns: 0 };
   window.dialogDemo = state; // 方便自动化测试读取
+  for (const id of ['ns', 'agc']) {
+    $(id).addEventListener('change', () => { $(id).dataset.manual = 'yes'; });
+  }
 
   // ---------------------------------------------------------------- WebSocket
   function connect() {
@@ -17,12 +20,23 @@
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/ws/dialog`);
       ws.binaryType = 'arraybuffer';
-      ws.onopen = () => { state.ws = ws; setStatus('已连接，正在组装管线（加载识别模型要几秒）…'); resolve(ws); };
+      ws.onopen = () => { state.ws = ws; setStatus('已连接，正在加载语音组件…'); };
       ws.onerror = () => reject(new Error('WebSocket 连接失败'));
-      ws.onclose = () => { state.ws = null; setStatus('服务端连接已断开'); stop(); };
+      ws.onclose = () => {
+        reject(new Error('服务端连接已断开'));
+        if (state.ws !== ws) return;
+        state.ws = null; setStatus('服务端连接已断开'); stop();
+      };
       ws.onmessage = (ev) => {
+        if (state.ws !== ws) return;
         if (ev.data instanceof ArrayBuffer) playPcm(ev.data);
-        else onMessage(JSON.parse(ev.data));
+        else {
+          const m = JSON.parse(ev.data);
+          onMessage(m);
+          // 组件就绪后才允许采集，避免冷启动时把几秒钟的旧录音塞进管线。
+          if (m.type === 'hello') resolve(ws);
+          if (m.type === 'error') reject(new Error(m.code === 'busy' ? '请先停止其他页面的麦克风，稍后重试' : m.message));
+        }
       };
     });
   }
@@ -30,11 +44,16 @@
 
   function onMessage(m) {
     if (m.type === 'hello') {
+      // Live 需要保留短句起声和发音细节。保留回声消除，已手动选择的设置不覆盖。
+      if (m.live && !state.hello) {
+        for (const id of ['ns', 'agc']) {
+          if (!$(id).dataset.manual) $(id).checked = false;
+        }
+      }
       state.hello = m;
       renderParts(m);
       $('thrLine').style.left = `${m.threshold * 100}%`;
-      setStatus(m.asr ? `就绪，说「小貓人」（或按「按钮唤醒」）` : '识别器未就绪：只能看到唤醒和切句，说话不会被识别');
-      $('wake').disabled = false; $('stopSpeak').disabled = false;
+      setStatus('等待麦克风权限…');
     } else if (m.type === 'meter') {
       $('wakeV').textContent = m.wake.toFixed(2);
       $('wakeFill').style.width = `${Math.min(100, m.wake * 100)}%`;
@@ -45,14 +64,25 @@
       $('dropped').textContent = m.dropped;
       if (m.state !== state.curState) setState(m.state);
     } else if (m.type === 'state') {
+      if (m.state === 'listening') clearCaptions();
       setState(m.state);
+    } else if (m.type === 'caption') {
+      $('captions').hidden = false;
+      $('captions').dataset.turn = m.id;
+      $(m.source === 'user' ? 'userText' : 'modelText').textContent = m.text;
     } else if (m.type === 'turn') {
+      if ($('captions').dataset.turn === m.id) clearCaptions();
       addTurn(m);
     } else if (m.type === 'audio_stop') {
       flushPlayback();
     } else if (m.type === 'error') {
       setStatus(`服务端错误：${m.message}`);
     }
+  }
+
+  function clearCaptions() {
+    $('captions').hidden = true;
+    $('userText').textContent = $('modelText').textContent = '';
   }
 
   function setState(s) {
@@ -70,12 +100,23 @@
     if (lat.speech_start != null) parts.push(`唤醒后 ${lat.speech_start} s 开口`);
     if (lat.speech_end != null) parts.push(`${lat.speech_end} s 说完`);
     if (lat.asr != null) parts.push(`识别 ${lat.asr} s`);
-    if (lat.first_audio != null) parts.push(`说完到出声 ${lat.first_audio} s`);
+    if (lat.live != null) parts.push(`Live 首次响应 ${Number(lat.live)} s`);
+    if (lat.progress != null) parts.push(`等待提示 ${lat.progress} s`);
+    if (lat.first_audio != null) parts.push(`说完到回答 ${lat.first_audio} s`);
     if (lat.reply_done != null) parts.push(`全程 ${lat.reply_done} s`);
     const notes = [new Date().toLocaleTimeString()];
     if (m.followup) notes.push('跟进');
     if (m.barge_in) notes.push('打断了上一句');
     if (m.reprompted) notes.push('重听了一次');
+    if (m.language) notes.push(({ yue: '粤语', zh: '普通话', other: '其他语言', unknown: '语种待确认' })[m.language] || m.language);
+    if (m.intent === 'timer.set' && m.slots?.duration) notes.push(`计时 ${m.slots.duration} 秒`);
+    if (m.blocked) notes.push('已拦截动作');
+    if (m.retry_seconds) notes.push(`约 ${Math.ceil(m.retry_seconds / 60)} 分钟后可重试`);
+    for (const tool of m.tools || []) {
+      const result = tool.ask ? '待补充' : (tool.ok ? '成功' : '失败');
+      const label = ({ 'history.search': '查阅聊天历史', 'memory.update': '更新记忆' })[tool.name];
+      notes.push(`${label || tool.name} ${result}`);
+    }
     if (m.wake_model === 'manual') notes.push('按钮唤醒');
     else if (m.wake_score != null) notes.push(`唤醒分 ${m.wake_score.toFixed(2)}`);
     const div = document.createElement('div'); div.className = 'turn';
@@ -98,8 +139,12 @@
       ['识别', h.asr ? esc(h.asr_backend) : `<span class="off">未就绪</span>`],
       ['合成', h.tts ? esc(h.tts_voice) : `<span class="off">关（回复只显示文字）</span>`],
       ['意图规则', `${h.intents} 条`],
-      ['LLM 意图层', on(h.llm, '开')],
-      ['对话模型', on(h.brain, '开')],
+      ...(h.live ? [
+        ['Gemini Live', esc(({ immersion: '粤语沉浸', assistant: '多语助手', tutor: '只练习' })[h.live])],
+        ['聊天历史', on(h.memory_days, `最多 ${Number(h.memory_days)} 天`)],
+        ['跨会话记忆', on(h.memory_days, `${Number(h.short_hours)} 小时和长期`)],
+        ['人声打断', on(h.barge_in, '开')],
+      ] : [['LLM 意图层', on(h.llm, '开')], ['对话模型', on(h.brain, '开')]]),
       ['catman', on(h.catman, '已接')],
       ['提示音', on(h.earcons, '开')],
       ['跟进窗口', `${h.followup_seconds} s`],
@@ -109,7 +154,12 @@
     const hints = [];
     if (!h.asr) hints.push('识别器没加载：在服务端 pip install "catman-io[asr]" 并 catman-io setup --asr，再重启 webdemo。');
     if (!h.tts) hints.push('合成关着：config 里 tts.backend 设成 edge（要联网）就能听到回复。');
-    if (!h.brain) hints.push('没接对话模型：规则没命中的话会回「唔識答」；config 的 brain.llm 填上就能闲聊。');
+    if (h.live) hints.push('已启用 Gemini Live。仅在唤醒和跟进窗口内向 Google 发送本轮人声。');
+    else if (!h.brain) hints.push('未接对话模型，开启 brain.llm 可以闲聊。');
+    if (h.memory_days) {
+      const recent = h.recent_turns ? `和近 ${h.recent_hours} 小时内最多 ${h.recent_turns} 轮聊天` : '';
+      hints.push(`同一目录共享明文记录。新会话向 Google 发送有效记忆${recent}供参考，查历史时发送匹配片段。`);
+    }
     $('partsHint').textContent = hints.join(' ');
   }
 
@@ -150,31 +200,42 @@
 
   // ---------------------------------------------------------------- 麦克风
   async function start() {
+    let ws;
     try {
       $('start').disabled = true;
       ensurePlayer(); // 在用户点击里创建，浏览器才允许出声
-      if (!state.ws) await connect();
+      ws = await connect();
+      $('stop').disabled = false;
       const constraints = { audio: {
         channelCount: 1,
         echoCancellation: $('ec').checked, noiseSuppression: $('ns').checked, autoGainControl: $('agc').checked,
       } };
       const dev = $('device').value;
       if (dev) constraints.audio.deviceId = { exact: dev };
-      state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      // 用户授权期间可能已经点了停止或断线重连。旧连接不能占用麦克风。
+      if (state.ws !== ws) { stream.getTracks().forEach((t) => t.stop()); return; }
+      state.stream = stream;
       await fillDevices();
+      if (state.ws !== ws) return;
       let ctx;
       try { ctx = new AudioContext({ sampleRate: 16000 }); } catch (e) { ctx = new AudioContext(); }
       state.ctx = ctx;
       await ctx.resume();
-      const src = ctx.createMediaStreamSource(state.stream);
+      if (state.ws !== ws) return;
+      const src = ctx.createMediaStreamSource(stream);
       await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
+      if (state.ws !== ws) return;
       const node = new AudioWorkletNode(ctx, 'pcm-capture', { processorOptions: { targetRate: 16000 } });
-      node.port.onmessage = (e) => { if (state.ws && state.ws.readyState === 1) state.ws.send(e.data); };
+      node.port.onmessage = (e) => { if (state.ws === ws && ws.readyState === 1) ws.send(e.data); };
       src.connect(node);
       state.node = node;
       state.running = true;
-      $('stop').disabled = false;
+      $('wake').disabled = false; $('stopSpeak').disabled = false;
+      setStatus(state.hello.asr ? '就绪，说「小貓人」（或按「按钮唤醒」）' : '识别器未就绪：只能看到唤醒和切句，说话不会被识别');
     } catch (e) {
+      if (ws && state.ws !== ws) return;
+      stop();
       setStatus(`无法开始：${e.message || e}`);
       $('start').disabled = false;
     }
@@ -187,6 +248,7 @@
     if (state.ctx) { state.ctx.close(); state.ctx = null; }
     if (state.ws) { state.ws.close(); state.ws = null; }
     flushPlayback();
+    clearCaptions();
     $('start').disabled = false; $('stop').disabled = true; $('wake').disabled = true; $('stopSpeak').disabled = true;
     setState('idle');
   }
@@ -205,7 +267,7 @@
 
   // ---------------------------------------------------------------- 控件
   $('start').onclick = start;
-  $('stop').onclick = stop;
+  $('stop').onclick = () => { stop(); setStatus('已停止'); };
   $('wake').onclick = () => send({ type: 'wake' });
   $('stopSpeak').onclick = () => send({ type: 'stop' });
   function setStatus(s) { $('status').textContent = s; }

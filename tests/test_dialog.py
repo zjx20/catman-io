@@ -196,3 +196,42 @@ def test_commands_are_plain_dataclasses():
     cmds = clk.frame(d, wake=True)
     assert isinstance(cmds[1], StartTurn) and isinstance(cmds[0], Beep)
     assert not isinstance(cmds[0], (Cancel, Transcribe, TurnEnded))
+
+
+def test_live_voice_interrupt_during_output_preserves_first_word_and_generation():
+    from catman_io.config import LiveConfig
+
+    d, clk = make()
+    d.live = LiveConfig(enabled=True)
+    old = clk.frame(d, wake=True)[1].turn
+    clk.frames(d, [0.9] * 5 + [0.0] * 3)
+    d.on_event(clk.t, ReplyStarted(old.id))
+    assert clk.frames(d, [0.7] * 4) == []
+    cmds = clk.frames(d, [0.99] * 3)
+    assert kinds(cmds) == ["Cancel", "TurnEnded", "StartTurn"]
+    new = cmds[-1].turn
+    assert old.status == "cancelled" and new.gen == old.gen + 1 and new.barge_in
+    assert d.on_event(clk.t, ReplyDone(old.id)) == []
+    assert kinds(clk.frames(d, [0.9] * 4 + [0.0] * 3)) == ["Transcribe"]
+    assert len(new.audio) >= 7 * len(FRAME)
+    assert kinds(d.stop(clk.t)) == ["Cancel", "TurnEnded"]
+    assert d.state == State.IDLE and d.turn is None
+
+
+def test_live_guard_and_manual_interrupt():
+    from catman_io.config import LiveConfig
+
+    d, clk = make()
+    d.live = LiveConfig(enabled=True)
+    d.endpointer.cfg.followup_guard_ms = 400
+    first = clk.frame(d, wake=True)[-1].turn
+    second = clk.frame(d, wake=True)
+    assert kinds(second) == ["Cancel", "TurnEnded", "Beep", "StartTurn"] and first.status == "cancelled"
+    clk.frames(d, [0.95] * 5 + [0.0] * 3)
+    assert d.state == State.THINKING and clk.frames(d, [0.99] * 4) == []
+    assert kinds(clk.frames(d, [0.99] * 4)) == ["Cancel", "TurnEnded", "StartTurn"]
+    d.live.barge_in = False
+    clk.frames(d, [0.95] * 4 + [0.0] * 3)
+    assert not clk.frames(d, [0.99] * 25)
+    assert d.state == State.THINKING
+    assert kinds(clk.frame(d, wake=True))[-1] == "StartTurn"

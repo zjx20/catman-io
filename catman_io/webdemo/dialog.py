@@ -8,6 +8,7 @@
 - 服务端 → 浏览器：二进制帧是要播的 16 kHz int16 PCM（提示音、合成语音；按实时节奏送，最多提前 0.25 s）；
   文本帧：``{"type":"hello",...各部件是否就绪}``、每收到一块音频回一条
   ``{"type":"meter",t,state,wake,vad,level_db}``、状态变化 ``{"type":"state",state,t}``、
+  Live 字幕 ``{"type":"caption",id,source,text}``（覆盖当前一方的字幕，包含尚未定稿的用户转写）、
   一回合结束 ``{"type":"turn",...识别文本 / 意图 / 回复 / 各段延迟}``、
   打断时 ``{"type":"audio_stop"}``（浏览器把排队未播的音频丢掉）、``{"type":"error",message}``
 
@@ -17,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import queue
@@ -143,6 +145,8 @@ class DialogSession:
             api=False,
         )
         self.pipe.dialog.on_state = self._on_state
+        if self.pipe.live:
+            self.pipe.live.session.on_caption = self._on_caption
         self.thread = threading.Thread(target=self.pipe.run, name="webdemo-pipeline", daemon=True)
         self.thread.start()
 
@@ -153,6 +157,9 @@ class DialogSession:
 
     def _on_state(self, state: State, now: float) -> None:
         self.post({"type": "state", "state": state.value, "t": round(now - self.t0, 2)})
+
+    def _on_caption(self, turn: Turn, source: str, text: str) -> None:
+        self.post({"type": "caption", "id": turn.id, "source": source, "text": text})
 
     def _on_turn(self, turn: Turn, status: str) -> None:
         info = turn.info
@@ -173,12 +180,19 @@ class DialogSession:
                 "wake_score": None if turn.wake_score is None else round(float(turn.wake_score), 3),
                 "text": info.get("asr_text", ""),
                 "intent": info.get("intent"),
+                "language": info.get("asr_lang"),
+                "tools": info.get("live_tools"),
+                "blocked": info.get("live_blocked"),
+                "retry_seconds": info.get("live_retry_seconds"),
+                "slots": info.get("slots") if self.pipe.live else None,
                 "reply": info.get("reply_text", ""),
                 "error": info.get("error"),
                 "latency": {
                     "speech_start": rel(turn.t_speech_start, turn.t_wake),  # 唤醒后多久开口
                     "speech_end": rel(turn.t_speech_end, turn.t_wake),  # 唤醒后多久说完
                     "asr": round(info["asr_seconds"], 2) if "asr_seconds" in info else None,
+                    "live": rel(info.get("t_brain_first"), turn.t_speech_end) if self.pipe.live else None,
+                    "progress": rel(info.get("t_progress"), turn.t_speech_end),
                     "first_audio": rel(info.get("t_first_audio"), turn.t_speech_end),  # 说完到出声
                     "reply_done": rel(turn.t_reply_done, turn.t_wake),  # 全程
                     "tts": round(info["tts_seconds"], 2) if "tts_seconds" in info else None,
@@ -191,12 +205,19 @@ class DialogSession:
     def hello(self) -> dict[str, Any]:
         p, cfg = self.pipe, self.cfg
         router = getattr(p.responder, "router", None)
+        memory = cfg.live.memory if p.live and cfg.live.memory.enabled else None
         return {
             "type": "hello",
             "models": p.detector.names,
             "threshold": p.detector.threshold,
-            "asr": p.asr is not None,
-            "asr_backend": cfg.asr.backend,
+            "asr": p.asr is not None or p.live is not None,
+            "asr_backend": cfg.live.model if p.live else cfg.asr.backend,
+            "live": cfg.live.mode if p.live else None,
+            "memory_days": memory.keep_days if memory else 0,
+            "recent_turns": min(cfg.live.history_turns, memory.recent_turns) if memory else 0,
+            "recent_hours": memory.recent_hours if memory else 0,
+            "short_hours": memory.short_hours if memory else 0,
+            "barge_in": bool(p.live and cfg.live.barge_in),
             "tts": p.tts is not None,
             "tts_voice": cfg.tts.voice if p.tts is not None else "",
             "intents": len(router.rules.intents) if router is not None else 0,
@@ -227,11 +248,20 @@ class DialogSession:
         self.pipe.wake_now()
 
     def stop_speaking(self) -> None:
-        self.pipe.speaker.stop()
+        self.pipe.stop_speaking()
 
-    def close(self) -> None:
+    async def close(self) -> None:
+        # 先同步停采集，把工作线程从队列唤醒。浏览器断开后 handler 可能在下一次 await 被取消。
         self.pipe.stop()
+        await asyncio.to_thread(self._release)
+
+    def _release(self) -> None:
         self.thread.join(timeout=10.0)
+        if not self.thread.is_alive():
+            # 输出和事件回调会反向引用会话，openWakeWord 内部也有循环引用。
+            # ONNX 的大块原生内存不参与 Python 的收集阈值计算，反复开关页面时需要主动回收。
+            del self.pipe
+            gc.collect()
 
 
 def add_dialog_routes(app: Any, cfg: Config, model_paths: list[str] | None = None) -> None:
@@ -245,8 +275,17 @@ def add_dialog_routes(app: Any, cfg: Config, model_paths: list[str] | None = Non
         await ws.prepare(request)
         loop = asyncio.get_running_loop()
         outbox: asyncio.Queue = asyncio.Queue()
+        building = loop.run_in_executor(None, DialogSession, cfg, loop, outbox, model_paths)
         try:  # 建管线要加载识别模型等，几秒钟，别卡住事件循环
-            session = await loop.run_in_executor(None, DialogSession, cfg, loop, outbox, model_paths)
+            session = await asyncio.shield(building)
+        except asyncio.CancelledError:
+            # 初始化时浏览器已离开，线程池仍会把构造函数跑完。
+            def stop_when_ready(future):
+                if not future.cancelled() and future.exception() is None:
+                    future.result().pipe.stop()
+
+            building.add_done_callback(stop_when_ready)
+            raise
         except Exception as e:  # noqa: BLE001
             log.exception("cannot build the pipeline for %s", request.remote)
             await ws.send_json({"type": "error", "message": f"cannot build the pipeline: {e}"})
@@ -285,7 +324,7 @@ def add_dialog_routes(app: Any, cfg: Config, model_paths: list[str] | None = Non
                 elif msg.type == WSMsgType.ERROR:
                     log.warning("websocket error: %s", ws.exception())
         finally:
-            await loop.run_in_executor(None, session.close)
+            await session.close()
             outbox.put_nowait(None)
             try:
                 await asyncio.wait_for(pump_task, timeout=2.0)

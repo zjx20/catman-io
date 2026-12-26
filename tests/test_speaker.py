@@ -63,3 +63,17 @@ def test_earcons_are_short_int16():
         assert x.dtype == np.int16 and 0.05 < len(x) / 16000 < 2.0
         assert np.abs(x).max() > 1000
     assert earcon("unknown").dtype == np.int16
+
+
+def test_live_progress_uses_same_generation_but_separate_clock():
+    out = ListOutput()
+    sp = Speaker(out, clock=lambda: 1.5)
+    sp.set_gen(1)
+    assert sp.say(pcm(320), 1, progress=True) and sp.wait(timeout=1)
+    assert sp.first_progress == {1: 1.5} and not sp.first_audio
+    sp.clock = lambda: 2.5
+    assert sp.say(pcm(320), 1) and sp.wait(timeout=1)
+    sp.set_gen(None)
+    assert not sp.say(pcm(320), 1, progress=True)
+    sp.close()
+    assert sp.first_audio == {1: 2.5} and len(out.audio) == 640

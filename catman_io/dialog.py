@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from catman_io.config import DialogConfig, VadConfig
+from catman_io.config import DialogConfig, LiveConfig, VadConfig
 from catman_io.vad.endpoint import Endpointer, NoSpeech, SpeechStart, Utterance
 
 
@@ -132,8 +132,11 @@ Command = Beep | StartTurn | Transcribe | Cancel | StopSpeaking | TurnEnded | De
 
 
 class Dialog:
-    def __init__(self, cfg: DialogConfig | None = None, vad: VadConfig | None = None):
+    def __init__(
+        self, cfg: DialogConfig | None = None, vad: VadConfig | None = None, *, live: LiveConfig | None = None
+    ):
         self.cfg = cfg or DialogConfig()
+        self.live = live
         self.endpointer = Endpointer(vad or VadConfig())
         self.state = State.IDLE
         self.turn: Turn | None = None
@@ -153,6 +156,25 @@ class Dialog:
             return self._on_wake(now, wake[0])
         if self.state == State.LISTENING:
             return self._listen(now, frame, prob)
+        if (
+            self.live
+            and self.live.barge_in
+            and self.turn is not None
+            and self.turn.kind == "voice"
+            and self.state in (State.THINKING, State.SPEAKING)
+            and (now - self.t_state) * 1000 >= self.endpointer.cfg.followup_guard_ms
+        ):
+            # 用跟进的高阈值确认插话。保留起声前的音频，新回合不响提示音，避免盖住首字。
+            for ev in self.endpointer.feed(frame, prob):
+                if isinstance(ev, SpeechStart):
+                    old = self.turn
+                    old.t_interrupted = now
+                    cmds = [Cancel(old), self._end_turn(old, "cancelled")]
+                    turn = self._new_turn(now, kind="voice")
+                    turn.barge_in = True
+                    turn.t_speech_start = now
+                    self._enter(State.LISTENING, now)
+                    return [*cmds, StartTurn(turn)]
         if self.state == State.FOLLOWUP:
             if now - self.t_state >= self._followup_window:
                 return self._enter_idle(now)
@@ -168,7 +190,11 @@ class Dialog:
             return []
         if self.state == State.THINKING:
             cmds: list[Command] = []
-            if not self._thinking_beeped and now - self.t_state >= self.cfg.thinking_beep_after:
+            if (
+                not self.live
+                and not self._thinking_beeped
+                and now - self.t_state >= self.cfg.thinking_beep_after
+            ):
                 self._thinking_beeped = True
                 cmds.append(Beep("thinking"))
             if now - self.t_state >= self.cfg.turn_timeout and self.turn is not None:
@@ -177,6 +203,14 @@ class Dialog:
                 cmds += self._enter_idle(now)
             return cmds
         return []
+
+    def stop(self, now: float) -> list[Command]:
+        """外部停止按钮取消整个未完成回合，防止合成中的后半句又开始播放。"""
+        if self.turn is None:
+            return []
+        turn = self.turn
+        turn.t_interrupted = now
+        return [Cancel(turn), self._end_turn(turn, "cancelled"), *self._enter_idle(now)]
 
     def on_event(self, now: float, ev: Event) -> list[Command]:
         if isinstance(ev, TimerFired):
@@ -215,14 +249,19 @@ class Dialog:
 
     def _on_wake(self, now: float, det: Any) -> list[Command]:
         cmds: list[Command] = []
-        if self.state == State.LISTENING and self.turn is not None and self.turn.kind == "voice":
+        if (
+            not self.live
+            and self.state == State.LISTENING
+            and self.turn is not None
+            and self.turn.kind == "voice"
+        ):
             # 聆听中再叫一次：重新开始听，不开新回合
             self.turn.t_wake = now
             self.endpointer.reset()
             self._enter(State.LISTENING, now)
             return [Beep("wake")]
         barge_in = False
-        if self.state in (State.THINKING, State.SPEAKING) and self.turn is not None:
+        if self.state in (State.LISTENING, State.THINKING, State.SPEAKING) and self.turn is not None:
             old = self.turn
             if self.state == State.SPEAKING:
                 old.t_interrupted = now
@@ -282,6 +321,8 @@ class Dialog:
     def _enter(self, state: State, now: float) -> None:
         self.state = state
         self.t_state = now
+        if self.live and state in (State.THINKING, State.SPEAKING):
+            self.endpointer.reset(followup=True)
         if state == State.THINKING:
             self._thinking_beeped = False
         if self.on_state is not None:

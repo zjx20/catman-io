@@ -83,3 +83,39 @@ def test_reset_clears_everything():
     run(ep, [0.9] * 3)
     ep.reset()
     assert ep.state == WAIT and ep.elapsed == 0.0
+
+
+def test_stream_equals_final_audio_with_blip_pause_and_trailing_silence():
+    ep = Endpointer(VadConfig(pre_roll_ms=240, trailing_silence_ms=480, tail_pad_ms=160))
+    probs = [0.0] * 3 + [0.9] * 2 + [0.0] * 8 + [0.9] * 6 + [0.1] * 5 + [0.9] * 4 + [0.0] * 7
+    sent = []
+    for i, prob in enumerate(probs):
+        events = ep.feed(FRAME * (i + 1), prob)
+        for ev in events:
+            if isinstance(ev, Utterance):
+                assert sent and np.array_equal(np.concatenate(sent), ev.audio)
+                assert ev.audio[0] == 11 and ev.audio[-1] == 30
+                return
+        pcm = ep.take_audio()
+        if i < 15:
+            assert pcm is None
+        if pcm is not None:
+            sent.append(pcm)
+            assert ep.take_audio() is None
+    raise AssertionError("missing utterance")
+
+
+def test_stream_forced_cut_only_needs_unsent_tail():
+    ep = Endpointer(VadConfig(max_utterance_ms=800))
+    chunks = []
+    for i in range(10):
+        events = ep.feed(FRAME * (i + 1), 0.95)
+        pcm = ep.take_audio()
+        if pcm is not None:
+            chunks.append(pcm)
+    audio = events[0].audio
+    assert events[0].forced
+    partial = np.concatenate(chunks)
+    assert len(partial) == 9 * len(FRAME)
+    assert np.array_equal(partial, audio[: -len(FRAME)])
+    assert ep.take_audio() is None

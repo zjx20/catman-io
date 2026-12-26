@@ -29,7 +29,9 @@ audio = ["sounddevice>=0.4.6", "scipy>=1.10"]
 # 粤语语音识别（sherpa-onnx 自带 onnxruntime；模型另用 catman-io setup --asr 下载）
 asr = ["sherpa-onnx>=1.10"]
 # 粤语语音合成（edge-tts 联网合成，soundfile 解码 MP3）
-tts = ["edge-tts>=7.0", "soundfile>=0.12", "scipy>=1.10"]
+tts = ["edge-tts>=7.4.2", "soundfile>=0.12", "scipy>=1.10"]
+# Gemini Live 与 demo 共用 aiohttp。只有按正则查聊天历史时才加载 RE2。
+live = ["aiohttp>=3.9", "google-re2>=1.1"]
 # 网页版测试 demo 与 catman-io run 内嵌的 HTTP API（都是 aiohttp）
 demo = ["aiohttp>=3.9"]
 # 训练唤醒词模型（在开发机上跑，不需要装到目标机器）
@@ -48,7 +50,8 @@ dev = [
   "soundfile>=0.12",
   "scipy>=1.10",
   "aiohttp>=3.9",
-  "edge-tts>=7.0",
+  "google-re2>=1.1",
+  "edge-tts>=7.4.2",
 ]
 
 [project.scripts]

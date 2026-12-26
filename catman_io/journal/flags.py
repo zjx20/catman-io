@@ -130,7 +130,7 @@ def compute_flags(
     if rec.get("t_interrupted") is not None and ms is not None and ms < BARGE_IN_EARLY_MS:
         add("barge_in_early", after_ms=ms)
     lat = rec.get("lat_first_audio_ms")
-    if tier in ("rule", "llm") and lat is not None and lat > slow_threshold_ms:
+    if tier in ("rule", "llm", "live") and lat is not None and lat > slow_threshold_ms:
         add("slow", first_audio_ms=lat)
     if prev and kind == "voice" and text and prev.get("turn_kind", "voice") == "voice" and prev.get("text"):
         gap = (rec.get("at") or 0) - (prev.get("at") or 0)

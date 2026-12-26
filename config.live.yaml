@@ -1,0 +1,42 @@
+# 用浏览器运行 catman-io webdemo -c config.live.yaml，真声卡用 catman-io run -c config.live.yaml
+# 密钥从 GEMINI_API_KEY、GEMINI_API_KEY_FILE 或当前目录的 gemini-aistudio-apikey.txt 读取。
+# 代理经环境变量 HTTPS_PROXY 配置。待机时麦克风音频只在本机做唤醒判断。
+data_dir: data/live
+live:
+  enabled: true
+  mode: immersion
+  model: gemini-4-live
+  barge_in: true
+  prewarm_clock: true
+  max_turns: 0
+  history_turns: 32
+  history_chars: 12000
+  memory:
+    enabled: true        # 同一目录共享明文。新会话自动发送有效记忆和少量近期聊天
+    keep_days: 30
+    max_bytes: 1048576
+    recent_turns: 3      # 设 0 关闭新会话自动导入聊天，仍可主动查历史
+    recent_hours: 24
+    recent_chars: 1500
+    short_hours: 24
+    short_chars: 1000
+    long_chars: 3000
+  idle_seconds: 300
+  web_max_clients: 1
+  progress_after: 2.0
+asr:
+  backend: none
+tts:
+  backend: edge
+  voice: zh-HK-HiuMaanNeural
+vad:
+  trailing_silence_ms: 560
+  threads: 1
+dialog:
+  followup_seconds: 6
+  followup_question_seconds: 12
+api:
+  enabled: false
+journal:
+  enabled: false
+  save_audio: false

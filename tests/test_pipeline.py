@@ -1,5 +1,6 @@
 """整条管线离线跑：真唤醒模型 + 真 silero + 假识别 / 假合成 / 内存扬声器。"""
 
+import json
 import wave
 
 import numpy as np
@@ -194,3 +195,46 @@ def test_timer_fires_through_the_pipeline(tmp_path, models):
         and recs[0]["lat_first_audio_ms"] is not None
         and recs[0]["flags"] == []
     )
+
+
+def test_live_pipeline_wake_real_vad_no_local_asr(tmp_path, models, monkeypatch):
+    """真实唤醒和端点。验证先推帧、后收口，绝不往外发整段待机录音。"""
+    from catman_io.pipeline import build_pipeline
+    from tests.test_live import FakeSocket, call, transcript
+
+    wake = read_wav("tests/data/positive_siu_maau_jan_hiugaai.wav")
+    sentence = read_wav("tests/data/negative_weather_wanlung.wav")
+    gap = np.zeros(8000, dtype=np.int16)
+    path = make_wav(tmp_path / "live.wav", gap, sentence, gap, wake, gap, sentence, gap)
+    sock = FakeSocket()
+    sock.events.extend([*transcript("幫我計五分鐘"), call(duration=300)])
+    monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
+    monkeypatch.setattr("catman_io.asr.create_recognizer", lambda _: pytest.fail("unexpected local ASR"))
+    tts = FakeTTS()
+    clocks = []
+    tts.prepare_clock = clocks.append
+    monkeypatch.setattr("catman_io.tts.create_synthesizer", lambda _: tts)
+    cfg = Config(data_dir=str(tmp_path))
+    cfg.live.enabled = True
+    cfg.live.memory.enabled = True
+    cfg.live.prewarm_clock = True
+    cfg.dialog.followup_seconds = 0
+    cfg.dialog.earcons = False
+    cfg.journal.save_audio = False
+    out = ListOutput()
+    done = []
+    pipe = build_pipeline(cfg, input_wav=path, output=out, on_turn=lambda t, s: done.append((t, s)))
+    assert pipe.asr is None and not sock.created
+    pipe.run()
+    assert len(done) == 1 and done[0][1] == "ok"
+    turn = done[0][0]
+    assert len(sock.inputs) > 2 and b"".join(sock.inputs) == turn.audio.tobytes()
+    assert len(turn.audio) < len(sentence) + 16000 and len(sock.created) == 1
+    assert len(clocks) == 1 and clocks[0].startswith("而家")
+    assert tts.texts == ["好，五分鐘後叫你。"] and len(out.audio) == 4800
+    assert not sock.connected and not pipe._worker.is_alive()
+    assert [t.seconds for t in pipe.timers.pending()] == [300]
+    assert not list(cfg.journal_dir.rglob("*.wav"))
+    [record] = [json.loads(line) for line in (tmp_path / "history.jsonl").read_text("utf-8").splitlines()]
+    assert set(record) == {"at", "user", "assistant", "kind"} and record["kind"] == "command"
+    assert record["user"] == "幫我計五分鐘" and record["assistant"] == "好，五分鐘後叫你。"

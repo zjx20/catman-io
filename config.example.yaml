@@ -38,6 +38,33 @@ asr:
   threads: 2
   use_itn: true
 
+live:                    # 开启后 run / webdemo 对话页跳过本地 ASR 和两个文本 LLM
+  enabled: false         # --live 也可单次开启。唤醒、端点检测和动作执行仍在本机
+  model: gemini-4-live  # BidiGenerateContent。显式改成 gemini-live-1 时使用 Live Interactions
+  api_key_env: GEMINI_API_KEY  # 也可用 GEMINI_API_KEY_FILE 或当前目录 gemini-aistudio-apikey.txt
+  mode: immersion        # immersion 粤语发起、可用普通话补参数，assistant 多语种指令，tutor 只练习
+  barge_in: true         # 开放扬声器没有回声消除时可关，仍支持唤醒词和按钮打断
+  prewarm_clock: false   # 开启后每个有语音输入的分钟最多额外向 Edge 合成一次当前时间
+  connect_timeout: 8.0
+  response_timeout: 35.0
+  progress_after: 2.0    # 等待多少秒后提示一次，0 关闭
+  max_tool_calls: 5      # 每轮最多接受多少次工具请求
+  max_turns: 0           # 0 表示正常对话一直复用同一连接。正数表示主动换连接的轮数
+  history_turns: 32      # 重连时最多带最近几轮文字，不重发录音。0 不带历史
+  history_chars: 12000   # 重连时历史的字符上限，超出时从最老的一轮开始丢弃
+  memory:
+    enabled: false       # 本地明文 history.jsonl 和 memories.jsonl。连接时向模型发送有效记忆和近期聊天
+    keep_days: 30        # 含今天在内的最近多少天
+    max_bytes: 1048576   # 1 MiB，写满后先删旧记录
+    recent_turns: 3      # 新会话导入最近几轮完整聊天。设 0 只带记忆
+    recent_hours: 24     # 更早的聊天只通过 history_search 查阅
+    recent_chars: 1500   # 近期聊天字符上限，包含历史说明和 JSON
+    short_hours: 24      # 短期记忆从最后一次写入算起，跨会话有效
+    short_chars: 1000    # 短期记忆正文上限，超出先淘汰最旧的
+    long_chars: 3000     # 长期记忆正文上限，写满要先整理
+  idle_seconds: 300      # 退回待机后复用连接和对话上下文的秒数，期间不传音频。0 立即断开
+  web_max_clients: 0     # Live 模式两个测试页合计可同时打开的麦克风数，0 不限制
+
 intent:
   rules_dir: ""         # 现场规则目录；空 = <data_dir>/intent/rules（同名意图覆盖内置）
   cases_file: ""        # 回归用例；空 = <data_dir>/intent/cases.jsonl
