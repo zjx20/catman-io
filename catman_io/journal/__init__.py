@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 
 def build_record(turn: Turn, status: str, *, asr_backend: str = "") -> dict[str, Any]:
     info = turn.info
+    if "remote_asr" in info:
+        asr_backend = f"remote:{info['remote_asr']['model']}"
     rec: dict[str, Any] = {
         "turn_id": turn.id,
         "at": time.time(),
@@ -40,6 +42,7 @@ def build_record(turn: Turn, status: str, *, asr_backend: str = "") -> dict[str,
         "forced_end": turn.forced_end,
         "speech_ms": _ms(turn.t_speech_start, turn.t_speech_end),
         "asr_backend": info.get("live_model", asr_backend),
+        "remote_asr": info.get("remote_asr"),
         "live_connect_ms": info.get("live_connect_ms"),
         "live_tools": info.get("live_tools"),
         "live_blocked": info.get("live_blocked"),

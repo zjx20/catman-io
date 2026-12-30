@@ -69,6 +69,9 @@ def cmd_setup(args) -> int:
         from catman_io.asr.models import ensure_asr_model, resolve_model
 
         cfg = Config.load(args.config)
+        if cfg.asr.backend == "remote" and not args.asr:
+            print("remote ASR: no local ASR model required")
+            return 0
         model = resolve_model(cfg.asr.backend, args.asr or cfg.asr.model)
         path = ensure_asr_model(cfg.asr_model_dir, model)
         print(f"asr model {model.name} ready: {path}")
@@ -76,8 +79,9 @@ def cmd_setup(args) -> int:
 
 
 def cmd_asr(args) -> int:
-    """对 WAV 文件离线识别，顺带打印耗时与 RTF。"""
+    """对 WAV 文件做整句识别，顺带打印耗时与 RTF。"""
     from catman_io.asr import create_recognizer
+    from catman_io.asr.remote import RemoteError
     from catman_io.audio.frames import read_wav
 
     cfg = Config.load(args.config)
@@ -90,8 +94,17 @@ def cmd_asr(args) -> int:
     rec = create_recognizer(cfg)
     rc = 0
     for wav in args.wav:
-        tr = rec.transcribe(read_wav(wav, channel=args.channel or 0))
+        audio = read_wav(wav, channel=args.channel or 0)
+        t0 = time.monotonic()
+        try:
+            tr = rec.transcribe(audio)
+        except RemoteError as exc:
+            print(f"{wav}: {exc}", file=sys.stderr)
+            rc = 1
+            continue
         stats = f"{tr.duration:.2f}s audio, {tr.elapsed:.2f}s, RTF {tr.rtf:.2f}, lang {tr.language}"
+        if cfg.asr.backend == "remote":
+            stats += f", total {time.monotonic() - t0:.2f}s"
         print(f"{wav}: {tr.text!r}  ({stats})")
         if not tr.text:
             rc = 1
@@ -152,6 +165,7 @@ def cmd_listen(args) -> int:
     """唤醒 → 端点检测 → 存整句 WAV → 识别。在设备上验证前半段管线用。"""
     import wave
 
+    from catman_io.asr.remote import RemoteRecognizer
     from catman_io.audio.frames import FRAME_SECONDS
     from catman_io.dialog import Dialog, ReplyDone, StartTurn, State, Transcribe, TurnEnded
     from catman_io.vad import SileroVAD
@@ -168,7 +182,10 @@ def cmd_listen(args) -> int:
 
             asr = create_recognizer(cfg)
         except Exception as e:  # noqa: BLE001
+            if cfg.asr.backend == "remote":
+                raise
             print(f"asr disabled: {e}", file=sys.stderr)
+    remote = asr if isinstance(asr, RemoteRecognizer) else None
     saved = 0
     frames_seen = 0
     mic = None
@@ -203,6 +220,7 @@ def cmd_listen(args) -> int:
                 elif isinstance(cmd, Transcribe):
                     turn = cmd.turn
                     assert turn.audio is not None
+                    stream = remote.seal(turn.audio) if remote else None
                     path = out_dir / f"{turn.id}.wav"
                     with wave.open(str(path), "wb") as w:
                         w.setnchannels(1)
@@ -214,12 +232,17 @@ def cmd_listen(args) -> int:
                     sys.stdout.write(f"\n  utterance {dur:.2f}s -> {path}\n")
                     if asr is not None:
                         t0 = time.monotonic()
-                        tr = asr.transcribe(turn.audio)
-                        sys.stdout.write(f"  asr ({time.monotonic() - t0:.2f}s): {tr.text!r}\n")
+                        tr = stream.result() if stream else asr.transcribe(turn.audio)
+                        detail = f", lang={tr.language}, reused={stream.reused}" if stream else ""
+                        sys.stdout.write(f"  asr ({time.monotonic() - t0:.2f}s{detail}): {tr.text!r}\n")
+                        if remote:
+                            remote.cancel()
                     for c2 in dialog.on_event(now, ReplyDone(turn.id)):
                         assert isinstance(c2, TurnEnded)
                 elif isinstance(cmd, TurnEnded):
                     sys.stdout.write(f"\n  turn ended: {cmd.status}\n")
+            if remote and dialog.state == State.LISTENING:
+                remote.feed(dialog.endpointer)
             score = max(det.last_scores.values()) if det.last_scores else 0.0
             state = dialog.state.value
             sys.stdout.write(f"\r{state:<9} wake={score:4.2f} vad={prob:4.2f} |{'#' * int(prob * 20):<20}| ")
@@ -231,6 +254,8 @@ def cmd_listen(args) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if remote:
+            remote.cancel()
         if mic is not None:
             mic.stop()
     print(f"\n{saved} utterance(s) saved")
@@ -543,10 +568,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list-asr", action="store_true", help="列出可选的 ASR 模型")
     p.set_defaults(fn=cmd_setup)
 
-    p = sub.add_parser("asr", help="对 WAV 文件离线做粤语识别（测试识别器）")
+    p = sub.add_parser("asr", help="对 WAV 文件做整句识别（测试识别器）")
     p.add_argument("wav", type=Path, nargs="+")
     p.add_argument("-c", "--config", type=Path, help="YAML 配置")
-    p.add_argument("--backend", choices=["sensevoice", "wenet_yue"], help="覆盖配置里的 asr.backend")
+    p.add_argument(
+        "--backend", choices=["sensevoice", "wenet_yue", "remote"], help="覆盖配置里的 asr.backend"
+    )
     p.add_argument("--model", help="覆盖配置里的 asr.model")
     p.add_argument("--threads", type=int, help="识别线程数")
     p.add_argument("--channel", type=int, help="多声道文件取哪一路")

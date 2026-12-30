@@ -9,8 +9,8 @@
 - **Gemini 4 Live 粤语沉浸模式**适合内存紧张的小主机。唤醒后边听边发送原声，普通话指令先教粤语说法，
   收到粤语指令再调用本机工具。本机追问参数时，可以直接用普通话补答，例如「三分钟」。
   支持插话和连续调用工具，回复用 Edge TTS 的香港粤语音色播放。
-- **本地识别模式**沿用 SenseVoice / WeNet 和 YAML 规则，按需接入文本模型和 catman。
-  未显式开启 Live 时使用这条路径。下图展示本地识别流程。
+- **转写与规则模式**可用本地 SenseVoice / WeNet 或 [VPS 上的 SenseVoice](deploy/sensevoice/README.md)。
+  未开启 Live 时使用这条路径，转写后在本机匹配 YAML 规则，按需接入文本模型和 catman。
 
 ```
 拾音设备 ─► 采集(16 kHz · 80 ms/帧) ─► 唤醒词「小貓人」 ─► 端点检测(silero VAD) ─► 粤语识别(SenseVoice)
@@ -28,7 +28,7 @@
 | `catman_io.audio` | 采集 / 帧工具，全栈统一 16 kHz 单声道、80 ms 一帧 | ✅ |
 | `catman_io.wakeword` + `training/wakeword` | 粤语唤醒词「小貓人」检测与训练流水线 | ✅ 可用，持续改进 |
 | `catman_io.vad` | silero VAD + 端点检测（何时开口、何时说完） | ✅ |
-| `catman_io.asr` | 粤语语音转文字（sherpa-onnx：SenseVoice / WenetSpeech-Yue） | ✅ |
+| `catman_io.asr` | 本地 SenseVoice / WenetSpeech-Yue，远程 SenseVoice 与提前识别 | ✅ |
 | `catman_io.intent` | 三层意图：规则 → LLM → 落空；归一化、槽位、回归用例 | ✅ |
 | `catman_io.actions` | 内置动作（報時 / 計時 / 音量 / 天氣…）与通用 http 动作 | ✅ |
 | `catman_io.brain` | 对话模型（OpenAI 兼容端点，流式，短期记忆）；catman 客户端 | ✅ |
@@ -68,6 +68,24 @@ catman-io webdemo -c config.live.yaml
 catman-io 的主机做唤醒判断，主机只把唤醒后的语句、插话和跟进语音送给 Google，合成文字会发给
 Microsoft。详见 [Live 使用说明](docs/live.md)，包括模式选择、配额、缓存、调试和误识别限制。
 
+### 把 SenseVoice 放到 VPS
+
+在 VPS 上运行 `./deploy/sensevoice/up`，按[部署与接口说明](deploy/sensevoice/README.md)配置密钥和 SSH 隧道或 HTTPS。
+服务默认按可用逻辑 CPU 数设置推理线程。在 VPS 的 `deploy/sensevoice/.env` 可配置 `ASR_THREADS=auto` 或固定值，例如 `ASR_THREADS=2`。
+在 Catman 设备上使用[远程配置](config.remote.yaml)，无需安装 sherpa-onnx 或下载 ASR 权重。
+
+```bash
+pip install -e ".[remote,audio,tts,demo]"
+catman-io setup
+python scripts/wakeword_model.py pull
+catman-io asr -c config.remote.yaml tests/data/negative_weather_wanlung.wav
+catman-io run -c config.remote.yaml
+```
+
+有效语音边说边上传，停顿约 240 ms 后开始识别。仍等 VAD 确认说完才使用结果，继续说话会让旧结果作废。
+默认只执行判为粤语的新指令，普通话会收到用粤语重说的提示。需要示范粤语说法时用上面的 Live 模式。
+开启 Live 会跳过这条转写路径。
+
 ### 本地识别
 
 ```bash
@@ -89,10 +107,10 @@ catman-io run -c config.yaml
 | 命令 | 用途 |
 |---|---|
 | `catman-io run` | 整条流水线（`--wav/--out` 用文件代替麦克风 / 扬声器；`--no-tts`、`--no-asr`、`--no-api`） |
-| `catman-io run --live` / `catman-io webdemo --live` | 单次启用 Live，沿用其余配置。用 `--no-asr` 可同时停用本地识别和 Live |
+| `catman-io run --live` / `catman-io webdemo --live` | 单次启用 Live，沿用其余配置。用 `--no-asr` 可停用本地、远程识别和 Live |
 | `catman-io listen` | 只跑前半段：唤醒 → 切句 → 存 WAV → 识别，在设备上调阈值用 |
 | `catman-io wake` / `wake-file` / `webdemo` | 唤醒词：实时仪表 / 离线检测 / 浏览器页面 |
-| `catman-io asr 录音.wav` | 试识别器（`--backend sensevoice\|wenet_yue`） |
+| `catman-io asr 录音.wav` | 试识别器（`--backend sensevoice\|wenet_yue\|remote`） |
 | `catman-io say "你好"` | 试合成与扬声器（`-o out.wav` 写文件） |
 | `catman-io intent parse "聽日會唔會落雨"` | 看一句话命中哪条规则（`--llm` 也问一次模型） |
 | `catman-io intent test` / `lint` / `list` | 跑回归用例 / 检查规则 / 列意图 |
@@ -100,7 +118,7 @@ catman-io run -c config.yaml
 | `catman-io flywheel export` / `nudge` / `ack` | 导出复盘、叫 catman 来处理、记游标 |
 | `catman-io setup [--asr NAME] [--list-asr]` / `devices` | 模型与设备 |
 
-## 本地识别的响应流程
+## 转写后的响应流程
 
 一句「查天气」从说完到听见第一个字，大头在端点检测的尾静音（0.6 s）、识别（取决于 CPU 和句长）和
 合成首包，不在意图判断。所以：

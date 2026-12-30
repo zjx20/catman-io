@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -66,9 +67,15 @@ class IntentResponder:
 
     def respond(self, turn: Turn, transcript: Transcript, speak: Callable[[str], bool]) -> Response:
         info = turn.info
+        restricted = (
+            self.cfg.asr.backend == "remote"
+            and self.cfg.asr.remote.require_cantonese
+            and transcript.language != "yue"
+        )
         pending = self.ctx.state.pop("pending", None)  # 只给一次机会：答非所问就作废
-        if pending is not None and self.clock() <= pending["expires"]:
-            filled = self._fill_pending(pending, transcript.text)
+        allow_fill = not restricted or (turn.followup and transcript.language == "zh")
+        if pending is not None and allow_fill and self.clock() <= pending["expires"]:
+            filled = self._fill_pending(pending, transcript.text, single=restricted)
             if filled is not None:
                 info["t_intent_done"] = self.clock()
                 info["text_normalized"] = normalize(transcript.text)
@@ -89,6 +96,13 @@ class IntentResponder:
                 if turn.cancelled.is_set():
                     return Response(info={})
                 return self._act(turn, filled, speak)
+        if restricted:
+            # 归一化会把「現在」改成「而家」，须在规则和文字 LLM 之前判断语种。
+            info["tier"] = "language"
+            info["t_intent_done"] = self.clock()
+            return self._finish(
+                turn, speak, "可唔可以用廣東話再講一次呀？", "language", followup=True, remember=False
+            )
         route = self.router.route(transcript.text, shadow_tag=turn.id)
         info["t_intent_done"] = self.clock()
         info["text_normalized"] = route.normalized
@@ -176,14 +190,25 @@ class IntentResponder:
             turn, speak, result.say, intent.tier, followup=result.followup, ok=result.ok, error=result.error
         )
 
-    def _fill_pending(self, pending: dict[str, Any], text: str) -> Intent | None:
+    def _fill_pending(self, pending: dict[str, Any], text: str, *, single: bool = False) -> Intent | None:
         """上一回合追问了某个槽位：在这句话里找它，其它还缺的槽位也顺带找；一个都没找到就不算回答。"""
         rules = self.router.rules
         spec = rules.intents.get(pending["intent"])
         if spec is None:
             return None
         t = normalize(text)
-        found = rules.fill(spec, t, asked=pending["slot"], have=pending["slots"], normalized=True)
+        asked = pending["slot"]
+        if single:
+            # 普通话仅接受整个回答就是被问的结构化参数，避免在新命令中截取数字。
+            st = rules.types.get(spec.slot_type(asked))
+            if st is None or st.freeform or not re.fullmatch(st.answer or st.pattern, t):
+                return None
+            value = st.parse(t)
+            if value is None:
+                return None
+            found = {asked: value}
+        else:
+            found = rules.fill(spec, t, asked=asked, have=pending["slots"], normalized=True)
         if not found:
             return None
         slots = {**pending["slots"], **found}

@@ -64,13 +64,33 @@ class VadConfig:
 
 
 @dataclass
+class RemoteAsrConfig:
+    """一条音频一个连接，识别和语种判断都在 VPS 上做。"""
+
+    url: str = "http://127.0.0.1:8767/v1/asr"
+    token_env: str = "CATMAN_IO_ASR_TOKEN"
+    early_ms: int = 200
+    timeout: float = 8.0
+    require_cantonese: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.url or not self.token_env:
+            raise ConfigError("asr.remote.url and asr.remote.token_env must not be empty")
+        if not 0 <= self.early_ms <= 60000:
+            raise ConfigError("asr.remote.early_ms must be between 0 and 60000")
+        if not 0 < self.timeout <= 60:
+            raise ConfigError("asr.remote.timeout must be positive and at most 60 seconds")
+
+
+@dataclass
 class AsrConfig:
-    backend: str = "sensevoice"  # sensevoice | wenet_yue | none
+    backend: str = "sensevoice"  # sensevoice | wenet_yue | remote | none
     model: str = ""  # asr/models.py 里的模型名；空 = 该 backend 的默认模型
     model_dir: str = ""  # 空 = <data_dir>/models/asr
     language: str = "yue"
     threads: int = 2
     use_itn: bool = True  # 逆文本正则化（数字、标点），SenseVoice 支持
+    remote: RemoteAsrConfig = field(default_factory=RemoteAsrConfig)
 
 
 @dataclass

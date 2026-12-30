@@ -353,3 +353,35 @@ def test_common_commands_route_by_rules(tmp_path, text):
     r, ctx = make(tmp_path)
     turn, spoken, resp = run(r, text)
     assert turn.info["tier"] == "rule" and spoken
+
+
+@pytest.mark.parametrize("lang", ["zh", "unknown", "en"])
+def test_remote_blocks_new_non_cantonese_commands_before_normalization(tmp_path, lang):
+    from catman_io.asr import Transcript
+
+    r, ctx = make(tmp_path, llm=FakeLLM(error=AssertionError("unexpected LLM call")))
+    r.cfg.asr.backend = "remote"
+    turn = Turn(id="t", gen=1)
+    spoken = []
+    reply = r.respond(turn, Transcript("现在几点？", language=lang), spoken.append)
+    assert reply.followup and "廣東話" in spoken[0] and "action" not in turn.info
+    r.cfg.asr.remote.require_cantonese = False
+    turn = Turn(id="u", gen=2)
+    r.respond(turn, Transcript("现在几点？", language=lang), spoken.append)
+    assert turn.info["intent"] == "time.now"
+
+
+@pytest.mark.parametrize(
+    "text,followup,allowed", [("五分钟", True, True), ("五分钟", False, False), ("计时五分钟", True, False)]
+)
+def test_remote_mandarin_only_fills_the_asked_parameter(tmp_path, text, followup, allowed):
+    from catman_io.asr import Transcript
+
+    r, ctx = make(tmp_path)
+    r.cfg.asr.backend = "remote"
+    run(r, "幫我校個鬧鐘")
+    turn = Turn(id="t", gen=2, followup=followup)
+    r.respond(turn, Transcript(text, language="zh"), lambda s: True)
+    assert bool(ctx.timers.pending()) == allowed and "pending" not in ctx.state
+    if allowed:
+        assert ctx.timers.pending()[0].seconds == 300 and turn.info["tier"] == "followup"

@@ -1,0 +1,17 @@
+# 在 Catman 设备上使用。密钥从 CATMAN_IO_ASR_TOKEN 或 CATMAN_IO_ASR_TOKEN_FILE 读取。
+# 本例连接本机的 SSH 隧道，直连 VPS 请使用 HTTPS。部署说明见 deploy/sensevoice/README.md。
+asr:
+  backend: remote
+  remote:
+    url: http://127.0.0.1:8767/v1/asr
+    early_ms: 200
+    timeout: 8.0
+    require_cantonese: true
+vad:
+  trailing_silence_ms: 600
+  tail_pad_ms: 200
+  max_utterance_ms: 60000
+live:
+  enabled: false
+journal:
+  save_audio: false

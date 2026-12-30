@@ -23,6 +23,7 @@ vad:                    # 端点检测：唤醒之后判断何时开口、何时
   start_frames: 2
   pre_roll_ms: 300
   trailing_silence_ms: 600     # 停多久算说完；说话慢、常停顿就调大
+  tail_pad_ms: 200             # 最终录音保留的尾静音，按 80 ms 帧取整
   min_speech_ms: 200
   max_utterance_ms: 60000      # 单次发言最长 60 秒
   no_speech_timeout_ms: 5000   # 唤醒后多久没人说话就放弃
@@ -31,12 +32,18 @@ vad:                    # 端点检测：唤醒之后判断何时开口、何时
   followup_guard_ms: 400
 
 asr:
-  backend: sensevoice   # sensevoice | wenet_yue | none
+  backend: sensevoice   # sensevoice | wenet_yue | remote | none
   model: ""             # 空 = 该后端的默认模型；catman-io setup --list-asr 看可选
   model_dir: ""         # 空 = <data_dir>/models/asr
   language: yue
   threads: 2
   use_itn: true
+  remote:               # 仅 backend=remote 时使用；模型、语种和线程由服务端控制
+    url: http://127.0.0.1:8767/v1/asr  # 本机或 SSH 隧道；直连 VPS 用 https://
+    token_env: CATMAN_IO_ASR_TOKEN     # 也可设 CATMAN_IO_ASR_TOKEN_FILE 指向密钥文件
+    early_ms: 200       # 静音达此值且尾帧齐全就试算，0 关闭试算；断句仍由 VAD 决定
+    timeout: 8.0        # 秒，收口后最多再等这么久
+    require_cantonese: true  # 新指令须判为粤语；紧接着的免唤醒追问可用普通话补单个参数
 
 live:                    # 开启后 run / webdemo 对话页跳过本地 ASR 和两个文本 LLM
   enabled: false         # --live 也可单次开启。唤醒、端点检测和动作执行仍在本机

@@ -24,6 +24,7 @@ CATMAN_IO_TEST_ASR_ROOT=data/models/asr pytest -q tests/test_asr.py  # 有识别
 
 catman-io run -c config.yaml                          # 整条流水线；--wav in.wav --out out.wav 离线跑
 catman-io webdemo -c config.live.yaml                 # /dialog 用浏览器麦克风测试 Gemini Live
+catman-io asr -c config.remote.yaml 录音.wav           # HTTP 整句测试，远程服务见 deploy/sensevoice/
 pytest -q tests/test_gemini.py tests/test_live.py tests/test_live_memory.py  # 本机回环 WebSocket 和假事件，不用真实 API
 pytest -q tests/test_live_stress.py                   # 压测驱动的离线测试
 catman-io listen --wav tests/data/xxx.wav --no-asr    # 只跑唤醒 → 切句
@@ -62,6 +63,10 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   并执行它吐出的命令；worker 线程做识别 / 应答 / 合成，通过事件队列汇报；Speaker 自带写线程；API 在自己的 loop 线程。
   回合有 `gen` 代号与 `cancelled` 标志，`speaker.say(pcm, gen)` 丢弃过期回合的音频——打断靠这个，别绕过它。
   `--wav` 模式时钟是"帧数 × 80 ms"，等 worker 时按真实节奏喂帧。测 Live 实际延迟加 `--realtime`。
+- **远程 ASR** 选择 `asr.backend: remote`，客户端依赖 `[remote]`，服务独立部署，接口见
+  `deploy/sensevoice/README.md`。只推送 `Endpointer.take_audio()`，收口补齐末帧。提前结果不进入规则、动作、
+  日志或字幕，须等 `Transcribe` 确认是完全相同的一句。重新唤醒可能复用同一个 Turn，要检查端点代次。
+  使用原版 SenseVoice 自动判语种，默认新指令只接受 `yue`。Live 开启后跳过远程 ASR。
 - **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）仅在 `--live` 或 `live.enabled` 时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
   显式选择 `gemini-live-1` 时走 Live Interactions。两者不可混用握手格式或自动切换。

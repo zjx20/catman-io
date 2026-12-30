@@ -1,0 +1,24 @@
+name: catman-asr
+services:
+  sensevoice:
+    build:
+      context: ../..
+      dockerfile: deploy/sensevoice/Dockerfile
+    image: catman-sensevoice:2024-07
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ASR_PORT:-8767}:8767"
+    environment:
+      CATMAN_IO_ASR_TOKEN: ${CATMAN_IO_ASR_TOKEN:?Run ./up or provide CATMAN_IO_ASR_TOKEN}
+    command: ["--threads", "${ASR_THREADS:-auto}", "--max-clients", "${ASR_MAX_CLIENTS:-4}"]
+    cpus: ${ASR_CPU_LIMIT:-0}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"

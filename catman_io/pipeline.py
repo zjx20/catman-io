@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from catman_io.asr import SpeechRecognizer, Transcript
+from catman_io.asr.remote import RemoteError, RemoteRecognizer, RemoteStream
 from catman_io.audio.frames import FRAME_SAMPLES, FRAME_SECONDS, iter_frames, read_wav
 from catman_io.config import Config
 from catman_io.dialog import (
@@ -153,6 +154,7 @@ class VoicePipeline:
         self.speaker = speaker
         self.responder = responder
         self.asr = asr
+        self.remote = asr if isinstance(asr, RemoteRecognizer) and live is None else None
         self.tts = tts
         self.on_turn = on_turn
         self.on_status = on_status
@@ -263,6 +265,8 @@ class VoicePipeline:
                     self.jobs.put(("live", self.dialog.turn, audio))
             elif self.dialog.state == State.IDLE and previous_state != State.IDLE:
                 self.jobs.put(("park", None, None))
+        elif self.remote and self.dialog.state == State.LISTENING:
+            self.remote.feed(self.dialog.endpointer)
         score = max(self.detector.last_scores.values()) if self.detector.last_scores else 0.0
         self.meter = {"state": self.dialog.state.value, "wake": score, "vad": prob}
         if self.on_status is not None:
@@ -283,9 +287,13 @@ class VoicePipeline:
             if self.live and cmd.turn.kind == "voice":
                 self.jobs.put(("live", cmd.turn, None))
         elif isinstance(cmd, Transcribe):
-            self.jobs.put(("transcribe", cmd.turn, None))
+            # 固定这一句的连接。即使 worker 稍后才取任务，也不会读到下一回合的结果。
+            stream = self.remote.seal(cmd.turn.audio) if self.remote and cmd.turn.audio is not None else None
+            self.jobs.put(("transcribe", cmd.turn, stream))
         elif isinstance(cmd, Cancel):
             cmd.turn.cancelled.set()
+            if self.remote:
+                self.remote.cancel()
             self.speaker.set_gen(None)
             if self.live:
                 self.live.cancel(cmd.turn)
@@ -296,6 +304,8 @@ class VoicePipeline:
         elif isinstance(cmd, StopSpeaking):
             self.speaker.stop()
         elif isinstance(cmd, TurnEnded):
+            if self.remote:
+                self.remote.cancel()
             self.jobs.put(("finish", cmd.turn, cmd.status))
         elif isinstance(cmd, Deliver):
             self.jobs.put(("deliver", cmd.turn, None))
@@ -317,6 +327,8 @@ class VoicePipeline:
                 self.live.cancel(self.dialog.turn)
                 self.speaker.set_gen(None)
                 self.speaker.stop()
+        if self.remote:
+            self.remote.cancel()
         self.jobs.put(None)
         self._worker.join(timeout=5.0)
         self.speaker.wait(timeout=2.0)
@@ -360,7 +372,7 @@ class VoicePipeline:
                         self.tts.prepare_clock(time_reply(session.responder.ctx.now()))
                     self.live.feed(turn, arg)
                 elif kind == "transcribe":
-                    self._do_transcribe(turn)
+                    self._do_transcribe(turn, arg)
                 elif kind == "deliver":
                     self._do_deliver(turn)
                 elif kind == "finish":
@@ -400,7 +412,7 @@ class VoicePipeline:
 
         return speak
 
-    def _do_transcribe(self, turn: Turn) -> None:
+    def _do_transcribe(self, turn: Turn, stream: RemoteStream | None = None) -> None:
         if turn.cancelled.is_set() or turn.audio is None:
             return
         if self.live:
@@ -413,7 +425,21 @@ class VoicePipeline:
             self.last_text = turn.info.get("asr_text", "")
             return
         t0 = time.perf_counter()
-        transcript = self.asr.transcribe(turn.audio) if self.asr is not None else Transcript("")
+        if stream is not None:
+            try:
+                transcript = stream.result()
+            except RemoteError as exc:
+                if not turn.cancelled.is_set():
+                    log.warning("turn %s: %s", turn.id, exc)
+                    turn.info["error"] = str(exc)
+                    self.events.put(TurnFailed(turn.id, str(exc)))
+                return
+        else:
+            transcript = self.asr.transcribe(turn.audio) if self.asr is not None else Transcript("")
+        if turn.cancelled.is_set():
+            return
+        if stream is not None:
+            turn.info["remote_asr"] = stream.stats(transcript)
         turn.info["asr_seconds"] = time.perf_counter() - t0
         turn.info["t_asr_done"] = self.clock()
         turn.info["asr_text"] = transcript.text
@@ -569,6 +595,8 @@ def build_pipeline(
             if hasattr(asr, "warmup"):
                 asr.warmup()
         except Exception as e:  # noqa: BLE001
+            if cfg.asr.backend == "remote":
+                raise
             log.warning("asr disabled: %s", e)
     tts = None
     try:

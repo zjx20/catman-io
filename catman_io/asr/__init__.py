@@ -41,6 +41,10 @@ def create_recognizer(cfg: Config) -> SpeechRecognizer:
     a = cfg.asr
     if a.backend == "none":
         raise RuntimeError("asr.backend is 'none'")
+    if a.backend == "remote":
+        from .remote import RemoteRecognizer
+
+        return RemoteRecognizer(a.remote)
     model = resolve_model(a.backend, a.model)
     root = cfg.asr_model_dir
     if not is_installed(root, model):
