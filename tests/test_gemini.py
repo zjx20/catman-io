@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from catman_io.cli import _voice_config
+from catman_io.cli import _voice_config, main
 from catman_io.config import Config, ConfigError, LiveConfig, websocket_proxy
 from catman_io.stream import gemini
 from catman_io.stream.bidi import Bidi
@@ -85,6 +85,25 @@ def test_opt_in_and_no_asr_take_precedence(tmp_path, monkeypatch, capsys):
         path.write_text("live: {" + invalid + "}", "utf-8")
         with pytest.raises(ConfigError):
             Config.load(path)
+
+
+@pytest.mark.parametrize("flag", ["--live-only", "--live"])
+def test_webdemo_live_only_overrides_remote_for_one_run(flag, monkeypatch):
+    configs = []
+    monkeypatch.setattr("catman_io.webdemo.server.run", lambda **kwargs: configs.append(kwargs["cfg"]))
+    monkeypatch.setenv("GEMINI_API_KEY", "local-test-live")
+    args = ["webdemo", "-c", "config.remote.yaml"]
+    assert main([*args, flag]) == 0
+    assert configs[-1].live.enabled and not configs[-1].live_fallback_enabled
+    assert main(args) == 0
+    assert not configs[-1].live.enabled and configs[-1].live_fallback_enabled
+
+
+@pytest.mark.parametrize("command", ["run", "webdemo"])
+def test_live_only_and_no_asr_are_mutually_exclusive(command):
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--live-only", "--no-asr"])
+    assert exc.value.code == 2
 
 
 def test_proxy_for_both_services(monkeypatch):

@@ -1,4 +1,4 @@
-# 在 Catman 设备上使用。密钥从 CATMAN_IO_ASR_TOKEN 或 CATMAN_IO_ASR_TOKEN_FILE 读取。
+# 在 Catman 设备上使用。连接 VPS 时从 CATMAN_IO_ASR_TOKEN 或 CATMAN_IO_ASR_TOKEN_FILE 读取令牌。
 # 本例连接本机的 SSH 隧道。VPS 故障时把本句原声交给 Gemini Live，详见 deploy/sensevoice/README.md。
 asr:
   backend: remote
@@ -7,16 +7,16 @@ asr:
     early_ms: 200
     timeout: 4.0
     require_cantonese: true
-    fallback_to_live: true   # 设为 false 可禁用向 Gemini 发送原声
+    fallback_to_live: true   # 仅控制 VPS 故障时的自动切换
 vad:
   trailing_silence_ms: 600
   tail_pad_ms: 200
   max_utterance_ms: 60000
 live:
-  enabled: false             # 设为 true 会直接使用 Live，跳过 VPS
+  enabled: false             # true 跳过 VPS，只用 Live。临时切换可给 run / webdemo 加 --live-only
   model: gemini-4-live
   mode: immersion
-  api_key_env: GEMINI_API_KEY  # 切换时才读取，也支持 *_FILE 和 gemini-aistudio-apikey.txt
+  api_key_env: GEMINI_API_KEY  # 直接使用 Live 时启动即读，备用时按需读取。也支持 *_FILE 和 gemini-aistudio-apikey.txt
   web_max_clients: 1
 journal:
   save_audio: false

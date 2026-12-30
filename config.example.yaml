@@ -47,7 +47,7 @@ asr:
     fallback_to_live: false  # 开启后，远端超时/断网/服务不可用时将本句原声及免唤醒跟进交给下方 Live
 
 live:                    # 直接开启后 run / webdemo 对话页跳过所有 ASR 和两个文本 LLM
-  enabled: false         # --live 也可单次开启。唤醒、端点检测和动作执行仍在本机
+  enabled: false         # --live-only 或 --live 可单次开启。唤醒、端点检测和动作执行仍在本机
   model: gemini-4-live  # BidiGenerateContent。显式改成 gemini-live-1 时使用 Live Interactions
   api_key_env: GEMINI_API_KEY  # 也可用 GEMINI_API_KEY_FILE 或当前目录 gemini-aistudio-apikey.txt
   mode: immersion        # immersion 粤语发起、可用普通话补参数，assistant 多语种指令，tutor 只练习

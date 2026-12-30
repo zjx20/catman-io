@@ -2,6 +2,7 @@
 
 import json
 import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -238,3 +239,27 @@ def test_live_pipeline_wake_real_vad_no_local_asr(tmp_path, models, monkeypatch)
     [record] = [json.loads(line) for line in (tmp_path / "history.jsonl").read_text("utf-8").splitlines()]
     assert set(record) == {"at", "user", "assistant", "kind"} and record["kind"] == "command"
     assert record["user"] == "幫我計五分鐘" and record["assistant"] == "好，五分鐘後叫你。"
+
+
+def test_run_live_only_skips_remote_asr_without_token(tmp_path, models, monkeypatch, capsys):
+    """即使远程配置开启了故障切换，也不应建立 ASR 连接或要求 VPS 凭证。"""
+    from catman_io.asr.protocol import TOKEN_ENV
+    from catman_io.cli import main
+    from tests.test_live import FakeSocket, call, transcript
+
+    config = Path("config.remote.yaml").resolve()
+    wake = read_wav("tests/data/positive_siu_maau_jan_hiugaai.wav")
+    speech = read_wav("tests/data/negative_weather_wanlung.wav")
+    gap = np.zeros(8000, dtype=np.int16)
+    wav = make_wav(tmp_path / "input.wav", gap, wake, gap, speech, gap)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    monkeypatch.delenv(TOKEN_ENV + "_FILE", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "local-test-live")
+    monkeypatch.setattr("catman_io.asr.create_recognizer", lambda _: pytest.fail("unexpected ASR"))
+    sock = FakeSocket()
+    sock.events.extend([*transcript("幫我計五分鐘"), call(duration=300)])
+    monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
+    assert main(["run", "-c", str(config), "--live-only", "--wav", str(wav), "--no-tts"]) == 0
+    assert len(sock.created) == 1 and len(sock.inputs) > 1
+    assert "好，五分鐘後叫你。" in capsys.readouterr().out

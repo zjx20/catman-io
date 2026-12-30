@@ -25,6 +25,7 @@ CATMAN_IO_TEST_ASR_ROOT=data/models/asr pytest -q tests/test_asr.py  # 有识别
 catman-io run -c config.yaml                          # 整条流水线；--wav in.wav --out out.wav 离线跑
 catman-io webdemo -c config.live.yaml                 # /dialog 用浏览器麦克风测试 Gemini Live
 catman-io asr -c config.remote.yaml 录音.wav           # HTTP 整句测试，远程服务见 deploy/sensevoice/
+catman-io run -c config.remote.yaml --live-only       # 本次跳过 ASR，直接使用 Gemini Live
 pytest -q tests/test_gemini.py tests/test_live.py tests/test_live_memory.py  # 本机回环 WebSocket 和假事件，不用真实 API
 pytest -q tests/test_live_stress.py                   # 压测驱动的离线测试
 catman-io listen --wav tests/data/xxx.wav --no-asr    # 只跑唤醒 → 切句
@@ -71,7 +72,7 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   且 VAD 收口后把本句 `turn.audio` 交给 Live，不补发 HTTP。免唤醒跟进沿用备用连接，重新唤醒恢复远端。
   空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
   遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
-- **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live`、`live.enabled`
+- **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live-only`（等效于 `--live`）、`live.enabled`
   或已启用的远端故障切换首次发生时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
   显式选择 `gemini-live-1` 时走 Live Interactions。两者不可混用握手格式或自动切换。

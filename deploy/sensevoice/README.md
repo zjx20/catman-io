@@ -118,7 +118,9 @@ catman-io run -c config.remote.yaml
   `asr.remote.require_cantonese` 默认开启。普通话或语种不确定的新指令会被请用粤语重说。
   只有紧接本机追问的免唤醒普通话回答可以补所问的单个结构化参数，例如「五分钟」。
   语言标签可能误判，`asr` 和 `listen` 仍会显示各语种的原始识别结果。
-- `live.enabled: true` 或 `--live` 走原来的 Gemini Live 对话，跳过远程 ASR。
+- 想临时绕过 VPS，可用 `catman-io run -c config.remote.yaml --live-only`，网页对话把 `run` 换成 `webdemo`。
+  `--live-only` 与 `--live` 等效，只需要 Gemini 密钥。去掉参数后按原配置启动。
+  要长期跳过 ASR，设置 `live.enabled: true`。`--no-asr` 会连同 Live 一起关闭。
 
 ### 故障切换
 

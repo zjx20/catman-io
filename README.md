@@ -90,7 +90,16 @@ catman-io run -c config.remote.yaml
 设备将本句完整原声交给 Google 的 Gemini Live，后续免唤醒对话沿用同一会话。重新唤醒会再试 VPS。
 两端都不可用时，本机播放「而家連唔到語音助手，等陣再試吖。」无需联网合成。
 已有配置需显式加上 `asr.remote.fallback_to_live: true`，保持 `live.enabled: false`。
-设为 `false` 可关闭故障切换。`--live` 会直接跳过 VPS。[触发条件、超时与日志](deploy/sensevoice/README.md#故障切换)
+将 `asr.remote.fallback_to_live` 设为 `false` 可关闭故障切换。[触发条件、超时与日志](deploy/sensevoice/README.md#故障切换)
+
+要临时跳过 ASR，保留原配置，加 `--live-only` 即可。启动时只需 Gemini 密钥，无需 VPS 令牌。
+
+```bash
+catman-io run -c config.remote.yaml --live-only
+catman-io webdemo -c config.remote.yaml --live-only
+```
+
+下次启动去掉该参数就恢复 VPS 优先。要长期只用 Gemini Live，将配置里的 `live.enabled` 设为 `true`。
 
 ### 本地识别
 
@@ -113,7 +122,7 @@ catman-io run -c config.yaml
 | 命令 | 用途 |
 |---|---|
 | `catman-io run` | 整条流水线（`--wav/--out` 用文件代替麦克风 / 扬声器；`--no-tts`、`--no-asr`、`--no-api`） |
-| `catman-io run --live` / `catman-io webdemo --live` | 单次启用 Live，沿用其余配置。用 `--no-asr` 可停用本地、远程识别和 Live |
+| `catman-io run --live-only` / `catman-io webdemo --live-only` | 跳过本地和远程 ASR，直接用 Live。原参数 `--live` 等效。`--no-asr` 会同时停用 ASR 和 Live |
 | `catman-io listen` | 只跑前半段：唤醒 → 切句 → 存 WAV → 识别，在设备上调阈值用 |
 | `catman-io wake` / `wake-file` / `webdemo` | 唤醒词：实时仪表 / 离线检测 / 浏览器页面 |
 | `catman-io asr 录音.wav` | 试识别器（`--backend sensevoice\|wenet_yue\|remote`） |

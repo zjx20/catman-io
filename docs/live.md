@@ -45,7 +45,8 @@ Live 首次连接默认关闭浏览器额外降噪和自动增益，减少吃掉
 没有用粤语指令调用工具时，也不会放宽语种检查。
 
 优先用 `config.live.yaml`，它开启文字记忆，关闭回合录音、调试日志和管理 API。
-也可以给现有的 `run` 或 `webdemo` 加 `--live`，此时日志、动作及其他设置沿用原配置。
+也可以给现有的 `run` 或 `webdemo` 加 `--live-only`（与 `--live` 等效），此时日志、动作及其他设置沿用原配置。
+即使配置了远程识别，程序也会跳过 ASR，直接将唤醒后的原声交给 Gemini Live，无需 VPS 令牌。
 `--no-tts` 只看文字，`--no-asr` 会同时关闭 Live 和所有 ASR。`listen` 和 `asr` 只用选定的识别器。
 若希望优先使用 VPS 上的 SenseVoice，只在故障时把本句和免唤醒跟进交给 Live，
 请用[远程配置与故障切换](../deploy/sensevoice/README.md#故障切换)。这种模式等断句并确认故障才连接 Gemini。

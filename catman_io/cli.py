@@ -262,6 +262,18 @@ def cmd_listen(args) -> int:
     return 0
 
 
+def _add_voice_mode_args(p: argparse.ArgumentParser) -> None:
+    voice = p.add_mutually_exclusive_group()
+    voice.add_argument(
+        "--live-only",
+        "--live",
+        dest="live",
+        action="store_true",
+        help="唤醒后直接将原声交给 Gemini Live，跳过本地和远程 ASR",
+    )
+    voice.add_argument("--no-asr", action="store_true", help="关闭 ASR 和 Live，只验证唤醒与断句")
+
+
 def _voice_config(args) -> Config:
     cfg = Config.load(args.config)
     if args.no_tts:
@@ -615,9 +627,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-seconds", type=float, help="最多跑多少秒（按音频时钟）")
     p.add_argument("--status", action="store_true", help="--wav 时也打印状态行")
     p.add_argument("--no-tts", action="store_true", help="不合成不出声，只打日志")
-    voice = p.add_mutually_exclusive_group()
-    voice.add_argument("--live", action="store_true", help="唤醒后推送原声给 Gemini Live，跳过本地 ASR")
-    voice.add_argument("--no-asr", action="store_true", help="不识别也不推流（只验证唤醒与切句）")
+    _add_voice_mode_args(p)
     p.add_argument("--no-api", action="store_true", help="不开本机 HTTP API")
     p.set_defaults(fn=cmd_run)
 
@@ -677,9 +687,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--record-dir", type=Path, default=Path("data/recordings"), help="保存录音的目录")
     p.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
-    voice = p.add_mutually_exclusive_group()
-    voice.add_argument("--live", action="store_true", help="对话页唤醒后推送原声给 Gemini Live")
-    voice.add_argument("--no-asr", action="store_true", help="对话页不识别也不推流（只看端点切句）")
+    _add_voice_mode_args(p)
     p.add_argument("--no-tts", action="store_true", help="对话页不合成（回复只显示文字）")
     p.set_defaults(fn=cmd_webdemo)
 
