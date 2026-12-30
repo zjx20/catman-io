@@ -147,6 +147,22 @@ def test_ws_idle_ping_pong_and_shutdown(monkeypatch):
     asyncio.run(run())
 
 
+def test_ws_cancel_during_upgrade_releases_slot(monkeypatch, caplog):
+    async def interrupted(ws, request):
+        raise ConnectionResetError("transport closed during upgrade")
+
+    monkeypatch.setattr(server.web.WebSocketResponse, "prepare", interrupted)
+
+    async def run():
+        async with TestClient(TestServer(make_app(Model(), TOKEN, max_clients=1))) as client:
+            with pytest.raises(aiohttp.WSServerHandshakeError, match="503"):
+                await client.ws_connect("/v1/asr", headers=AUTH)
+            assert (await client.post("/v1/asr", data=AUDIO, headers=AUTH)).status == 200
+            assert "transport closed during upgrade" not in caplog.text
+
+    asyncio.run(run())
+
+
 def test_ws_missing_pong_releases_slot(monkeypatch):
     monkeypatch.setattr(server, "HEARTBEAT_SECONDS", 0.1)
 

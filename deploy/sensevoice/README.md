@@ -23,7 +23,33 @@ curl -fsS http://127.0.0.1:8767/healthz
 镜像内含原版 SenseVoice Small INT8，启用自动语种和 ITN。构建时校验压缩包，启动时校验权重和词表。
 模型预热完成后，健康检查返回 `{"status":"ok","model":"sense-voice-2024-07"}`。
 
-默认只有一份模型，串行推理，最多 4 条活跃请求，容器内存上限 1536 MiB。
+升级后、设备接入前，可从项目根目录执行以下检查。它在容器内用同一条连接发送两段 80 ms 静音，
+核对每次的采样数和 `ready`，令牌只从容器环境读取。看到 `reset/ready OK` 即可更新设备。
+
+```sh
+docker compose -f deploy/sensevoice/compose.yaml exec -T sensevoice python - <<'PY'
+import asyncio
+import aiohttp
+from catman_io.asr.protocol import MIN_SAMPLES, MODEL, read_token
+
+async def check():
+    async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + read_token()}) as session:
+        async with session.ws_connect("http://127.0.0.1:8767/v1/asr") as ws:
+            for _ in range(2):
+                await ws.send_bytes(bytes(MIN_SAMPLES * 2))
+                await ws.send_json({"op": "recognize", "samples": MIN_SAMPLES})
+                result = await ws.receive_json()
+                assert result["op"] == "result" and result["samples"] == MIN_SAMPLES
+                assert result["model"] == MODEL
+                await ws.send_json({"op": "reset"})
+                assert await ws.receive_json() == {"op": "ready"}
+    print("reset/ready OK")
+
+asyncio.run(asyncio.wait_for(check(), 10))
+PY
+```
+
+默认只有一份模型，串行推理，最多 4 个连接或请求名额，容器内存上限 1536 MiB。
 首次启动后可在 `deploy/sensevoice/.env` 里修改以下可选项，保留原来的令牌行。
 调整后从项目根目录重新运行 `./deploy/sensevoice/up`。
 
@@ -198,10 +224,10 @@ Gemini 密钥只放在 Catman 端。首次切换时读取 `GEMINI_API_KEY`，其
 旧客户端可以在收到结果后直接关闭 WebSocket。
 
 HTTP 常见错误为 400 音频格式错误、401 鉴权失败、408 上传超时、413 音频过长、
-415 请求类型错误、500 推理失败和 503 连接已满。WebSocket 控制或音频错误返回
+415 请求类型错误、500 推理失败和 503 连接已满或传输中断。WebSocket 控制或音频错误返回
 `{"error":"invalid_request"}` 等错误后断开，协议层错误可直接关闭连接。
 HTTP 整句上传限时 15 秒。WebSocket 没有业务空闲超时和总寿命上限。空闲约 25 秒时服务端发送
-WebSocket Ping，客户端需处理 Pong 应答。心跳不进入音频或 JSON 协议。丢失心跳会释放连接名额，
+WebSocket Ping，客户端应回复 Pong。心跳不进入音频或 JSON 协议。丢失心跳会释放连接名额，
 服务正常停机时发送关闭码 1001，设备可重新发现实例。
 
 ## 排查

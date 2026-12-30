@@ -173,6 +173,9 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
         active += 1
         try:
             return await (post(request) if request.method == "POST" else stream(request))
+        except ConnectionError:
+            # 客户端可能在写握手响应或读 HTTP 请求体时退出。不要把正常断连记作服务端异常。
+            return web.json_response({"error": "disconnected"}, status=503)
         finally:
             active -= 1
 
