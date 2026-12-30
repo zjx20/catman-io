@@ -54,10 +54,13 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
     bearer = f"Bearer {token}".encode("ascii")
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sensevoice")
     active = 0
+    stopping = False
     sockets: set[web.WebSocketResponse] = set()
 
     async def shutdown(app: web.Application) -> None:
         # 部署替换时主动通知长连接，设备可立即重新发现实例。
+        nonlocal stopping
+        stopping = True
         await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY) for ws in tuple(sockets)))
 
     async def cleanup(app: web.Application) -> None:
@@ -157,7 +160,8 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
             pass  # 对端重新唤醒或取消，直接丢弃本次识别
         finally:
             sockets.discard(ws)
-            await ws.close()
+            # 较早版本的 aiohttp 会先唤醒 receive，两个关闭路径都应发送相同的停机码。
+            await ws.close(code=WSCloseCode.GOING_AWAY if stopping else WSCloseCode.OK)
         return ws
 
     async def handle(request: web.Request) -> web.StreamResponse:
