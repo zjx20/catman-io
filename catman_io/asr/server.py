@@ -13,11 +13,20 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from . import SpeechRecognizer, Transcript
 from .cpu import resolve_threads
-from .protocol import CHUNK_BYTES, LANGUAGES, MAX_PREVIEWS, MAX_SAMPLES, MIN_SAMPLES, MODEL, read_token
+from .protocol import (
+    CHUNK_BYTES,
+    HEARTBEAT_SECONDS,
+    LANGUAGES,
+    MAX_PREVIEWS,
+    MAX_SAMPLES,
+    MIN_SAMPLES,
+    MODEL,
+    read_token,
+)
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +54,11 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
     bearer = f"Bearer {token}".encode("ascii")
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sensevoice")
     active = 0
+    sockets: set[web.WebSocketResponse] = set()
+
+    async def shutdown(app: web.Application) -> None:
+        # 部署替换时主动通知长连接，设备可立即重新发现实例。
+        await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY) for ws in tuple(sockets)))
 
     async def cleanup(app: web.Application) -> None:
         pool.shutdown(wait=True, cancel_futures=True)
@@ -85,19 +99,12 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
         result = await recognize(pcm)
         return web.json_response(result, status=500 if "error" in result else 200)
 
-    async def stream(request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(compress=False, max_msg_size=CHUNK_BYTES + 1, timeout=1.0)
-        await ws.prepare(request)
+    async def exchange(ws: web.WebSocketResponse) -> None:
         pcm = bytearray()
         last = calls = 0
-        deadline = asyncio.get_running_loop().time() + 90
         while not ws.closed:
-            remaining = deadline - asyncio.get_running_loop().time()
-            try:
-                msg = await asyncio.wait_for(ws.receive(), timeout=min(15, remaining))
-            except asyncio.TimeoutError:
-                await ws.send_json({"error": "timeout"})
-                break
+            # 保持读取，即使没有业务帧，aiohttp 也能处理心跳并回收失联连接。
+            msg = await ws.receive()
             if msg.type == WSMsgType.BINARY:
                 if not msg.data or len(msg.data) % 2 or len(msg.data) > CHUNK_BYTES:
                     await ws.send_json({"error": "invalid_pcm"})
@@ -113,6 +120,11 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
                 command = json.loads(msg.data) if len(msg.data) < 256 else None
             except ValueError:
                 command = None
+            if command == {"op": "reset"}:
+                pcm.clear()
+                last = calls = 0
+                await ws.send_json({"op": "ready"})
+                continue
             samples = len(pcm) // 2
             if (
                 not isinstance(command, dict)
@@ -129,13 +141,23 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
             last = samples
             # 等待时不再读该连接。后续帧由 WebSocket 流控，不能修改本次识别的快照。
             result = await recognize(bytes(pcm))
-            try:
-                await ws.send_json(result)
-            except ConnectionError:
-                break  # 对端重新唤醒或取消，直接丢弃本次识别
+            await ws.send_json(result)
             if "error" in result:
                 break
-        await ws.close()
+
+    async def stream(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(
+            compress=False, max_msg_size=CHUNK_BYTES + 1, timeout=1.0, heartbeat=HEARTBEAT_SECONDS
+        )
+        await ws.prepare(request)
+        sockets.add(ws)
+        try:
+            await exchange(ws)
+        except ConnectionError:
+            pass  # 对端重新唤醒或取消，直接丢弃本次识别
+        finally:
+            sockets.discard(ws)
+            await ws.close()
         return ws
 
     async def handle(request: web.Request) -> web.StreamResponse:
@@ -154,6 +176,7 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
         return web.json_response({"status": "ok", "model": MODEL})
 
     app = web.Application(client_max_size=MAX_SAMPLES * 2 + 1, handler_args={"auto_decompress": False})
+    app.on_shutdown.append(shutdown)
     app.on_cleanup.append(cleanup)
     app.router.add_get("/healthz", health)
     app.router.add_get("/v1/asr", handle, allow_head=False)

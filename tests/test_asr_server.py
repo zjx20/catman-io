@@ -97,6 +97,72 @@ def test_ws_cumulative_snapshots_and_admission():
     asyncio.run(run())
 
 
+def test_reset_reuses_socket_and_restarts_all_utterance_limits():
+    async def run():
+        model = Model()
+        async with TestClient(TestServer(make_app(model, TOKEN))) as client:
+            async with client.ws_connect("/v1/asr", headers=AUTH) as ws:
+                for value in (1, 2):
+                    # 每句用完三次识别及 65 秒额度，第二句也应从零开始计数。
+                    pcm = np.full(MAX_SAMPLES, value, dtype="<i2").tobytes()
+                    offset = 0
+                    for samples in (MIN_SAMPLES, MIN_SAMPLES * 2, MAX_SAMPLES):
+                        while offset < samples * 2:
+                            end = min(offset + CHUNK_BYTES, samples * 2)
+                            await ws.send_bytes(pcm[offset:end])
+                            offset = end
+                        await ws.send_json({"op": "recognize", "samples": samples})
+                        assert (await ws.receive_json())["samples"] == samples
+                        assert model.audio[-1].tobytes() == pcm[:offset]
+                    await ws.send_json({"op": "reset"})
+                    assert await ws.receive_json() == {"op": "ready"}
+                assert len(model.audio) == 6
+                await ws.send_json({"op": "recognize", "samples": MAX_SAMPLES})
+                assert await ws.receive_json() == {"error": "invalid_request"}
+
+    asyncio.run(run())
+
+
+def test_ws_idle_ping_pong_and_shutdown(monkeypatch):
+    monkeypatch.setattr(server, "HEARTBEAT_SECONDS", 0.15)
+
+    async def run():
+        model = Model()
+        app = make_app(model, TOKEN)
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/v1/asr", headers=AUTH, autoping=False) as ws:
+                for _ in range(2):
+                    ping = await ws.receive(timeout=1)
+                    assert ping.type == aiohttp.WSMsgType.PING and not model.audio
+                    await ws.pong(ping.data)
+                # 旧客户端可直接发第一句，服务端不能主动插入 ready。
+                await ws.send_bytes(AUDIO)
+                await ws.send_json({"op": "recognize", "samples": MIN_SAMPLES})
+                assert (await ws.receive_json())["samples"] == MIN_SAMPLES
+                shutdown = asyncio.create_task(app.shutdown())
+                msg = await ws.receive(timeout=1)
+                assert msg.type == aiohttp.WSMsgType.CLOSE and msg.data == aiohttp.WSCloseCode.GOING_AWAY
+                await shutdown
+
+    asyncio.run(run())
+
+
+def test_ws_missing_pong_releases_slot(monkeypatch):
+    monkeypatch.setattr(server, "HEARTBEAT_SECONDS", 0.1)
+
+    async def run():
+        async with TestClient(TestServer(make_app(Model(), TOKEN, max_clients=1))) as client:
+            async with client.ws_connect("/v1/asr", headers=AUTH, autoping=False) as ws:
+                assert (await ws.receive(timeout=1)).type == aiohttp.WSMsgType.PING
+                assert (await ws.receive(timeout=1)).type in (
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.CLOSED,
+                )
+            assert (await client.post("/v1/asr", data=AUDIO, headers=AUTH)).status == 200
+
+    asyncio.run(run())
+
+
 def test_ws_rejects_invalid_frames_and_repeated_or_wrong_offsets():
     async def run():
         model = Model()
@@ -106,6 +172,7 @@ def test_ws_rejects_invalid_frames_and_repeated_or_wrong_offsets():
                 (AUDIO, "{"),
                 (AUDIO, '{"op":"recognize","samples":123}'),
                 (AUDIO, '{"op":"recognize","samples":1280.0}'),
+                (AUDIO, '{"op":"reset","samples":1280}'),
             ]:
                 async with client.ws_connect("/v1/asr", headers=AUTH) as ws:
                     await ws.send_bytes(data)

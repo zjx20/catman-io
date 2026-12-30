@@ -12,6 +12,7 @@ TOKEN_ENV = "CATMAN_IO_ASR_TOKEN"
 MIN_SAMPLES = FRAME_SAMPLES
 MAX_SAMPLES = SAMPLE_RATE * 65  # 默认 60 秒发言，另留起声前预留及尾音
 CHUNK_BYTES = 64 * 1024
+HEARTBEAT_SECONDS = 25.0  # 空闲时发 WebSocket Ping，不占用识别次数
 MAX_PREVIEWS = 2  # 长句多次换气也要给最终识别留一次机会
 LANGUAGES = {"yue", "zh", "en", "ja", "ko", "unknown"}
 
