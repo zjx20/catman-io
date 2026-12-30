@@ -20,13 +20,14 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
 from catman_io.asr import SpeechRecognizer, Transcript
-from catman_io.asr.remote import RemoteError, RemoteRecognizer, RemoteStream
+from catman_io.asr.remote import RemoteError, RemoteRecognizer, RemoteStream, RemoteUnavailable
 from catman_io.audio.frames import FRAME_SAMPLES, FRAME_SECONDS, iter_frames, read_wav
 from catman_io.config import Config
 from catman_io.dialog import (
@@ -48,7 +49,7 @@ from catman_io.dialog import (
     TurnFailed,
 )
 from catman_io.tts import Synthesizer, clean_for_speech, split_sentences
-from catman_io.tts.earcons import earcon
+from catman_io.tts.earcons import earcon, unavailable_audio
 from catman_io.tts.speaker import Speaker
 from catman_io.vad import SileroVAD
 from catman_io.wakeword import Detection, WakeWordDetector
@@ -162,6 +163,12 @@ class VoicePipeline:
         self.realtime = realtime
         self.max_seconds = max_seconds
         self.live = live
+        # 备用连接只在 worker 确认远端不可用时创建。跟进窗口由帧线程管理。
+        self._fallback_live: LiveWorker | None = None
+        self._continue_live = False
+        self.on_live_caption: Callable[[Turn, str, str], None] | None = None
+        if self.remote and cfg.live_fallback_enabled:
+            self.remote.retry_http = False
         self.dialog = Dialog(cfg.dialog, cfg.vad, live=cfg.live if live else None)
         self.file_mode = isinstance(frames, WavFrames)
         self.frames_seen = 0
@@ -258,6 +265,12 @@ class VoicePipeline:
         cmds += self.dialog.on_frame(now, frame, dets, prob)
         for cmd in cmds:
             self._execute(cmd, now)
+        if self._continue_live and (
+            dets or self.dialog.state == State.IDLE or (self.dialog.turn and self.dialog.turn.kind != "voice")
+        ):
+            # 新唤醒、窗口结束或闹铃都结束备用会话。下一句重新尝试 VPS。
+            self._continue_live = False
+            self.jobs.put(("end_fallback", None, None))
         if self.live:
             if self.dialog.state == State.LISTENING and self.dialog.turn:
                 audio = self.dialog.endpointer.take_audio()
@@ -265,7 +278,7 @@ class VoicePipeline:
                     self.jobs.put(("live", self.dialog.turn, audio))
             elif self.dialog.state == State.IDLE and previous_state != State.IDLE:
                 self.jobs.put(("park", None, None))
-        elif self.remote and self.dialog.state == State.LISTENING:
+        elif self.remote and not self._continue_live and self.dialog.state == State.LISTENING:
             self.remote.feed(self.dialog.endpointer)
         score = max(self.detector.last_scores.values()) if self.detector.last_scores else 0.0
         self.meter = {"state": self.dialog.state.value, "wake": score, "vad": prob}
@@ -287,6 +300,9 @@ class VoicePipeline:
             if self.live and cmd.turn.kind == "voice":
                 self.jobs.put(("live", cmd.turn, None))
         elif isinstance(cmd, Transcribe):
+            if self._continue_live and cmd.turn.followup:
+                self.jobs.put(("fallback", cmd.turn, "followup"))
+                return
             # 固定这一句的连接。即使 worker 稍后才取任务，也不会读到下一回合的结果。
             stream = self.remote.seal(cmd.turn.audio) if self.remote and cmd.turn.audio is not None else None
             self.jobs.put(("transcribe", cmd.turn, stream))
@@ -299,6 +315,8 @@ class VoicePipeline:
                 self.live.cancel(cmd.turn)
                 if not (self.dialog.turn and self.dialog.turn.barge_in):
                     self.jobs.put(("disconnect", None, True))
+            if self._fallback_live:
+                self._fallback_live.cancel(cmd.turn)
             self.responder.cancel()
             self.speaker.stop()
         elif isinstance(cmd, StopSpeaking):
@@ -307,6 +325,8 @@ class VoicePipeline:
             if self.remote:
                 self.remote.cancel()
             self.jobs.put(("finish", cmd.turn, cmd.status))
+            if cmd.turn.info.get("live_fallback"):
+                self._continue_live = True
         elif isinstance(cmd, Deliver):
             self.jobs.put(("deliver", cmd.turn, None))
 
@@ -323,8 +343,9 @@ class VoicePipeline:
             self.stop_source()
         if self.dialog.turn is not None:
             self.dialog.turn.cancelled.set()
-            if self.live:
-                self.live.cancel(self.dialog.turn)
+            live = self.live or self._fallback_live
+            if live:
+                live.cancel(self.dialog.turn)
                 self.speaker.set_gen(None)
                 self.speaker.stop()
         if self.remote:
@@ -344,8 +365,9 @@ class VoicePipeline:
             job = self.live.wait_for_job(self.jobs.get) if park and self.live else self.jobs.get()
             park = False
             if job is None:
-                if self.live:
-                    self.live.close(shutdown=True)
+                live = self.live or self._fallback_live
+                if live:
+                    live.close(shutdown=True)
                 return
             kind, turn, arg = job
             self._worker_busy = True
@@ -355,6 +377,10 @@ class VoicePipeline:
                     continue
                 if kind == "disconnect" and self.live:
                     self.live.close(abort=arg)
+                    continue
+                if kind == "end_fallback":
+                    if self._fallback_live:
+                        self._fallback_live.close(abort=True)
                     continue
                 assert turn is not None
                 if kind == "live" and self.live:
@@ -373,6 +399,8 @@ class VoicePipeline:
                     self.live.feed(turn, arg)
                 elif kind == "transcribe":
                     self._do_transcribe(turn, arg)
+                elif kind == "fallback":
+                    self._do_fallback(turn, arg)
                 elif kind == "deliver":
                     self._do_deliver(turn)
                 elif kind == "finish":
@@ -417,11 +445,7 @@ class VoicePipeline:
             return
         if self.live:
             live = self.live
-
-            async def speak_live(text: str, progress: bool) -> None:
-                await self._speak_live(turn, text, progress)
-
-            self._respond(turn, lambda _: live.respond(turn, speak_live))
+            self._respond(turn, lambda _: live.respond(turn, partial(self._speak_live, turn)))
             self.last_text = turn.info.get("asr_text", "")
             return
         t0 = time.perf_counter()
@@ -429,8 +453,17 @@ class VoicePipeline:
             try:
                 transcript = stream.result()
             except RemoteError as exc:
-                if not turn.cancelled.is_set():
-                    log.warning("turn %s: %s", turn.id, exc)
+                if turn.cancelled.is_set():
+                    return
+                log.warning("turn %s: %s", turn.id, exc)
+                turn.info["remote_asr"] = {
+                    **stream.stats(),
+                    "error": str(exc),
+                    "wait_ms": round((time.perf_counter() - t0) * 1000),
+                }
+                if self.cfg.live_fallback_enabled and isinstance(exc, RemoteUnavailable):
+                    self._do_fallback(turn, "asr_unavailable")
+                else:
                     turn.info["error"] = str(exc)
                     self.events.put(TurnFailed(turn.id, str(exc)))
                 return
@@ -452,6 +485,58 @@ class VoicePipeline:
             self.events.put(TranscriptEmpty(turn.id))
             return
         self._respond(turn, lambda speak: self.responder.respond(turn, transcript, speak))
+
+    def _do_fallback(self, turn: Turn, reason: str) -> None:
+        """只接管尚未执行任何意图的整句。连接、工具和应答仍交给同一个 LiveWorker。"""
+        if turn.cancelled.is_set() or turn.audio is None:
+            return
+        # 没听清后重说可能复用同一个 Turn，不让前一次的空转写混入 Live 的结果。
+        for key in ("asr_text", "asr_lang", "asr_seconds", "t_asr_done"):
+            turn.info.pop(key, None)
+        turn.info.update(live_fallback=reason, live_model=self.cfg.live.model, tier="live")
+        log.info("turn %s: switching to Live (%s)", turn.id, reason)
+
+        def run(_) -> Response:
+            try:
+                # 不能让旧的规则追问在 Live 结束后误用下一句的参数。
+                self.responder.ctx.state.pop("pending", None)
+                if self._fallback_live is None:
+                    from catman_io.stream.gemini import GeminiSocket
+                    from catman_io.stream.session import LiveSession, LiveWorker
+
+                    session = LiveSession(self.responder, GeminiSocket(self.cfg.live))
+                    session.on_caption = self.on_live_caption
+                    self._fallback_live = LiveWorker(session)
+                self._fallback_live.feed(turn, None)
+                return self._fallback_live.respond(turn, partial(self._speak_live, turn))
+            except Exception as exc:
+                # 包括密钥缺失和初始化失败。异常可能含有敏感的代理或请求参数。
+                log.warning("turn %s: Live fallback failed (%s)", turn.id, type(exc).__name__)
+                turn.info["route_flags"] = ["llm_error"]
+                return Response(ok=False, error=f"Live fallback failed ({type(exc).__name__})")
+
+        self._respond(turn, run)
+        if not turn.cancelled.is_set():
+            self.last_text = turn.info.get("asr_text", "")
+
+    def _play_unavailable(self, turn: Turn) -> None:
+        from catman_io.stream.session import UNAVAILABLE
+
+        # 已经执行过动作时，由 Live 会话反馈已完成的部分，避免引导用户重做。
+        if turn.cancelled.is_set() or turn.info.get("action_ok"):
+            return
+        started = turn.info.get("live_audio_started")
+        if self.cfg.tts.backend != "none":
+            if not self.speaker.say(unavailable_audio(), gen=turn.gen):
+                return
+            turn.info["live_audio_started"] = True
+            if not started:
+                self.events.put(ReplyStarted(turn.id))
+        # Live 可能说到一半掉线，保留已经播出的前半段。
+        previous = turn.info.get("reply_text", "") if started else ""
+        turn.info.update(reply_text=previous + UNAVAILABLE, reply_source="offline_error")
+        if self.on_live_caption:
+            self.on_live_caption(turn, "model", turn.info["reply_text"])
 
     async def _speak_live(self, turn: Turn, text: str, progress: bool) -> None:
         """边收 Live 事件边合成。每次放音前检查回合，打断时取消网络请求。"""
@@ -518,9 +603,14 @@ class VoicePipeline:
             turn.info["error"] = resp.error
         if turn.cancelled.is_set():
             return
+        if turn.info.get("live_fallback") and turn.info.get("error"):
+            self._play_unavailable(turn)
         self.speaker.wait(timeout=120.0)
-        if self.live and turn.kind == "voice" and turn.info.get("error"):
-            self.events.put(TurnFailed(turn.id, turn.info["error"]))
+        if turn.cancelled.is_set():
+            return
+        if (self.live or turn.info.get("live_fallback")) and turn.kind == "voice" and turn.info.get("error"):
+            announced = bool(turn.info.get("live_fallback") and turn.info.get("live_audio_started"))
+            self.events.put(TurnFailed(turn.id, turn.info["error"], announced=announced))
         elif resp.ok or "reply_text" in turn.info:
             self.events.put(ReplyDone(turn.id, followup=resp.followup))  # 有动作无话说
         else:
@@ -531,6 +621,9 @@ class VoicePipeline:
         turn.info["t_progress"] = self.speaker.first_progress.pop(turn.gen, None)
         self.turns_done += 1
         log.info("turn %s ended: %s %s", turn.id, status, _latency_summary(turn))
+        live = self.live or (self._fallback_live if turn.info.get("live_fallback") else None)
+        if live and self.cfg.live.memory.enabled:
+            live.session.memory.remember(turn, status, live.session.responder.ctx.now())
         if self.on_turn is not None:
             self.on_turn(turn, status)
 
@@ -630,8 +723,6 @@ def build_pipeline(
     writer = JournalWriter(journal, cfg) if journal is not None else None
 
     def on_turn(turn: Turn, status: str) -> None:  # type: ignore[no-redef]
-        if live is not None and cfg.live.memory.enabled:
-            live.session.memory.remember(turn, status, live.session.responder.ctx.now())
         if writer is not None:
             try:
                 writer(turn, status)

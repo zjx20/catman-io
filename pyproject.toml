@@ -70,6 +70,7 @@ include = ["catman_io*"]
 "catman_io.wakeword" = ["models/*.onnx", "models/*.json"]
 "catman_io.webdemo" = ["static/*"]
 "catman_io.intent" = ["rules/*.yaml"]
+"catman_io.tts" = ["unavailable.wav"]
 
 [tool.ruff]
 line-length = 110

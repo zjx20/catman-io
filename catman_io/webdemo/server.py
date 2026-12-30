@@ -257,7 +257,7 @@ def make_app(
         return ws
 
     app = web.Application()
-    if cfg and cfg.live.enabled:
+    if cfg and (cfg.live.enabled or cfg.live_fallback_enabled):
         # 两个页面的每个连接都会独立加载 ONNX。在事件循环内先占名额，防止多标签同时冷启动。
         active = 0
         limit = cfg.live.web_max_clients
@@ -316,7 +316,7 @@ def run(
     except ImportError as e:
         raise SystemExit("aiohttp not installed: `pip install catman-io[demo]`") from e
 
-    if cfg and cfg.live.enabled:
+    if cfg and (cfg.live.enabled or cfg.live_fallback_enabled):
         # Live 在小内存设备上只检查路径，等浏览器真正连接再加载一次 ONNX。
         for path in model_paths or cfg.wakeword.models or [default_model_path()]:
             if not Path(path).is_file():

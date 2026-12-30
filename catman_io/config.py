@@ -72,6 +72,7 @@ class RemoteAsrConfig:
     early_ms: int = 200
     timeout: float = 8.0
     require_cantonese: bool = True
+    fallback_to_live: bool = False  # 明确授权故障时将当前句原声交给 Gemini Live
 
     def __post_init__(self) -> None:
         if not self.url or not self.token_env:
@@ -124,7 +125,7 @@ class LiveMemoryConfig:
 
 @dataclass
 class LiveConfig:
-    """唤醒后直接推流给 Gemini，明确启用后才读密钥和发送语音。"""
+    """直接使用 Gemini，或在明确启用的远端 ASR 故障切换中使用。"""
 
     enabled: bool = False
     model: str = "gemini-4-live"
@@ -322,6 +323,10 @@ class Config:
     @property
     def asr_model_dir(self) -> Path:
         return Path(self.asr.model_dir) if self.asr.model_dir else self.data_path / "models" / "asr"
+
+    @property
+    def live_fallback_enabled(self) -> bool:
+        return not self.live.enabled and self.asr.backend == "remote" and self.asr.remote.fallback_to_live
 
     @property
     def tts_cache_dir(self) -> Path:

@@ -10,7 +10,7 @@
   收到粤语指令再调用本机工具。本机追问参数时，可以直接用普通话补答，例如「三分钟」。
   支持插话和连续调用工具，回复用 Edge TTS 的香港粤语音色播放。
 - **转写与规则模式**可用本地 SenseVoice / WeNet 或 [VPS 上的 SenseVoice](deploy/sensevoice/README.md)。
-  未开启 Live 时使用这条路径，转写后在本机匹配 YAML 规则，按需接入文本模型和 catman。
+  转写后在本机匹配 YAML 规则，按需接入文本模型和 catman。VPS 不可用时可以自动切换到 Gemini Live。
 
 ```
 拾音设备 ─► 采集(16 kHz · 80 ms/帧) ─► 唤醒词「小貓人」 ─► 端点检测(silero VAD) ─► 粤语识别(SenseVoice)
@@ -75,7 +75,8 @@ Microsoft。详见 [Live 使用说明](docs/live.md)，包括模式选择、配�
 在 Catman 设备上使用[远程配置](config.remote.yaml)，无需安装 sherpa-onnx 或下载 ASR 权重。
 
 ```bash
-pip install -e ".[remote,audio,tts,demo]"
+pip install -e ".[remote,live,audio,tts,demo]"
+export GEMINI_API_KEY_FILE=/path/to/gemini-aistudio-apikey.txt  # 只放原始密钥，供切换时使用
 catman-io setup
 python scripts/wakeword_model.py pull
 catman-io asr -c config.remote.yaml tests/data/negative_weather_wanlung.wav
@@ -84,7 +85,12 @@ catman-io run -c config.remote.yaml
 
 有效语音边说边上传，停顿约 240 ms 后开始识别。仍等 VAD 确认说完才使用结果，继续说话会让旧结果作废。
 默认只执行判为粤语的新指令，普通话会收到用粤语重说的提示。需要示范粤语说法时用上面的 Live 模式。
-开启 Live 会跳过这条转写路径。
+
+[远程配置](config.remote.yaml)已启用 `asr.remote.fallback_to_live`。VPS 断线、超时或服务不可用时，
+设备将本句完整原声交给 Google 的 Gemini Live，后续免唤醒对话沿用同一会话。重新唤醒会再试 VPS。
+两端都不可用时，本机播放「而家連唔到語音助手，等陣再試吖。」无需联网合成。
+已有配置需显式加上 `asr.remote.fallback_to_live: true`，保持 `live.enabled: false`。
+设为 `false` 可关闭故障切换。`--live` 会直接跳过 VPS。[触发条件、超时与日志](deploy/sensevoice/README.md#故障切换)
 
 ### 本地识别
 

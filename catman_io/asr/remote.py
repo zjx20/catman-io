@@ -29,6 +29,15 @@ class RemoteError(RuntimeError):
     """只带可公开的原因，绝不转发响应正文、URL、请求头或异常上下文。"""
 
 
+class RemoteUnavailable(RemoteError):
+    """网络或推理服务不可用，语音流水线可改走 Live。"""
+
+
+def _http_error(status: int) -> RemoteError:
+    error = RemoteUnavailable if status in (408, 429) or 500 <= status < 600 else RemoteError
+    return error(f"HTTP {status}")
+
+
 def _parse(data: bytes | str, samples: int) -> Transcript:
     try:
         result = json.loads(data)
@@ -37,6 +46,8 @@ def _parse(data: bytes | str, samples: int) -> Transcript:
     if not isinstance(result, dict):
         raise RemoteError("invalid ASR response")
     if "error" in result:
+        if result["error"] in ("busy", "timeout", "inference_failed"):
+            raise RemoteUnavailable("ASR service unavailable")
         raise RemoteError("ASR server rejected the request")
     ms = result.get("inference_ms")
     if (
@@ -90,6 +101,7 @@ class RemoteRecognizer:
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
         self.cfg = cfg
+        self.retry_http = True  # asr / listen 可补发，启用 Live 后由语音流水线关闭
         self.current: RemoteStream | None = None
 
     def session(self) -> aiohttp.ClientSession:
@@ -179,21 +191,23 @@ class RemoteStream:
             return self._result.result(timeout=max(0.0, self._deadline - time.monotonic()))
         except concurrent.futures.TimeoutError:
             self.cancel()
-            raise RemoteError("ASR timeout") from None
+            raise RemoteUnavailable("ASR timeout") from None
         except concurrent.futures.CancelledError:
             raise RemoteError("ASR cancelled") from None
 
-    def stats(self, transcript: Transcript) -> dict:
+    def stats(self, transcript: Transcript | None = None) -> dict:
         return {
             "model": MODEL,
             "previews": self.previews,
             "reused": self.reused,
             "ready_at_endpoint": self.reused and self.ready,
             "fallback": self.fallback,
-            "inference_ms": round(transcript.elapsed * 1000, 1),
+            "inference_ms": round(transcript.elapsed * 1000, 1) if transcript else None,
         }
 
     def _work(self) -> None:
+        import aiohttp
+
         try:
             self._loop.run_until_complete(self._task)
         except asyncio.CancelledError:
@@ -201,7 +215,11 @@ class RemoteStream:
         except Exception as exc:
             with suppress(concurrent.futures.InvalidStateError):
                 reason = str(exc) if isinstance(exc, RemoteError) else type(exc).__name__
-                self._result.set_exception(RemoteError(f"remote ASR failed: {reason}"))
+                unavailable = isinstance(
+                    exc, (RemoteUnavailable, asyncio.TimeoutError, OSError, aiohttp.ClientError)
+                )
+                error = RemoteUnavailable if unavailable else RemoteError
+                self._result.set_exception(error(f"remote ASR failed: {reason}"))
         finally:
             self._loop.run_until_complete(self._loop.shutdown_asyncgens())
             self._loop.close()
@@ -228,10 +246,12 @@ class RemoteStream:
                         with suppress(asyncio.TimeoutError, aiohttp.ClientError, ConnectionError):
                             await asyncio.wait_for(ws.close(), 1.0)
                 except aiohttp.WSServerHandshakeError as exc:
-                    raise RemoteError(f"HTTP {exc.status}") from None
+                    raise _http_error(exc.status) from None
                 except (aiohttp.ClientConnectionError, ConnectionError):
                     if self._result.done():
                         return
+                    if not self.owner.retry_http:
+                        raise
                     # 连接断开只补发一次最终音频，服务不执行动作。鉴权、过载和非法响应不重试。
                     self.fallback = True
             if self._final is None:
@@ -248,7 +268,7 @@ class RemoteStream:
                 self.owner.url, data=chunks(), headers=headers, allow_redirects=False
             ) as resp:
                 if resp.status != 200:
-                    raise RemoteError(f"HTTP {resp.status}")
+                    raise _http_error(resp.status)
                 body = bytearray()
                 async for chunk in resp.content.iter_chunked(8192):
                     body.extend(chunk)

@@ -91,13 +91,15 @@ asr.example.com {
 ## 3. 在 Catman 设备上试音
 
 使用带有 `remote` 后端的 catman-io 代码，在项目根目录执行。下面的命令使用方案 A。
-可将[配置示例](../../config.remote.yaml)中的 `asr` 和 `vad` 节合并到现有配置，保留原设备的
-`data_dir`、音频设备、规则和 TTS 设置。已有部署只需补装 `remote` 扩展。
+可将[配置示例](../../config.remote.yaml)中的 `asr`、`vad` 和 `live` 节合并到现有配置，保留原设备的
+`data_dir`、音频设备、规则和 TTS 设置。示例已开启故障切换，已有部署需补装 `remote` 和 `live` 扩展。
+如果希望语音只发给 VPS，将 `asr.remote.fallback_to_live` 设为 `false`，可省去 Live 扩展和 Gemini 密钥。
 
 ```sh
 export CATMAN_IO_ASR_TOKEN_FILE=/mnt/usb/catman-io/asr.token
+export GEMINI_API_KEY_FILE=/mnt/usb/catman-io/gemini-aistudio-apikey.txt
 curl -fsS http://127.0.0.1:8767/healthz
-pip install -e ".[remote,audio,tts,demo]"
+pip install -e ".[remote,live,audio,tts,demo]"
 catman-io asr -c config.remote.yaml tests/data/negative_weather_wanlung.wav
 catman-io setup
 python scripts/wakeword_model.py pull
@@ -117,7 +119,25 @@ catman-io run -c config.remote.yaml
   只有紧接本机追问的免唤醒普通话回答可以补所问的单个结构化参数，例如「五分钟」。
   语言标签可能误判，`asr` 和 `listen` 仍会显示各语种的原始识别结果。
 - `live.enabled: true` 或 `--live` 走原来的 Gemini Live 对话，跳过远程 ASR。
-  远程模式使用既有规则和可选的文字模型，不会自动把语音转送给 Gemini Live。
+
+### 故障切换
+
+在 Catman 端设置 `asr.backend: remote`、`asr.remote.fallback_to_live: true` 并保持 `live.enabled: false`。
+老配置省略切换开关时默认关闭。`run` 和 `webdemo` 的对话页支持自动切换，`asr`、`listen` 只测试识别器。
+Gemini 密钥只放在 Catman 端。首次切换时读取 `GEMINI_API_KEY`，其次读 `GEMINI_API_KEY_FILE` 指向的
+原始密钥文件，默认也可用当前目录的 `gemini-aistudio-apikey.txt`。需要代理时给 Catman 配置 `HTTPS_PROXY`。
+
+- 正常时只向 VPS 推送原声。连接失败、超时、断线、HTTP 408 / 429 / 5xx、服务繁忙或推理失败时，
+  本机等 VAD 确认断句，直接把这句话的完整音频分帧交给 Google，不重试同一 VPS，也不发送唤醒前的音频。
+  示例在断句后最多再等 VPS 4 秒，提前收到错误就立即切换。长句推理较慢时可调大 `asr.remote.timeout`。
+- 识别成功但转写为空、非粤语、没匹配到规则、鉴权失败、数据不合协议或用户打断都不会触发切换。
+  Live 使用 `live.mode` 的指令策略，示例的 `immersion` 仍要求用粤语发起动作。只执行一次，已执行的动作不会重放。
+- 切换后，免唤醒窗口内的跟进仍交给同一 Live 会话，保留追问。窗口结束、重新唤醒或闹铃会结束备用会话，
+  下次唤醒先试 VPS。这里不套用直接使用 Live 时的待机保活。启用 `live.memory.enabled` 时会按 Live 设置带入文字记忆。
+- 如果 Gemini 也无法响应或密钥不可用，设备直接播出随包粤语提示「而家連唔到語音助手，等陣再試吖。」
+  这句无需 Edge TTS 或网络。`--no-tts` 或 `tts.backend: none` 仍禁用语音。已完成的动作优先播真实结果。
+- 回合日志的 `live_fallback` 为 `asr_unavailable` 或 `followup`。前者还记录 `remote_asr.error`
+  和断句后的 `remote_asr.wait_ms`。切换成功记为正常回合，`asr_backend` 为实际的 Live 模型名。
 
 ## 4. 提前识别和耗时
 
@@ -130,11 +150,11 @@ catman-io run -c config.remote.yaml
 - 收口比对音频前缀和采样数。完全相同时直接使用已返回的结果，正在推理则等待同一个请求。
   用户改口或达到时长上限时补齐最后的音频。只有最终文本会进入规则、回复、字幕和日志。
 - 每次唤醒重听、追问空转写或取消都会隔离旧连接。模型若已开始一次计算，服务端可能算完再丢弃。
-  连接意外中断时，只在确认断句后用 HTTP 补发一次完整音频。鉴权失败、过载、非法结果不会触发动作。
-  `asr.remote.timeout` 默认 8 秒，控制连接、单次响应和断句后的等待上限。
+  未开启 Live 故障切换时，连接意外中断只在确认断句后用 HTTP 补发一次完整音频。
+  `asr.remote.timeout` 默认 8 秒，示例为 4 秒，控制连接、单次响应和断句后的等待上限。
 - `catman-io journal show <回合ID>` 中的 `lat_asr_ms` 是断句到收到最终文本的耗时。
   `remote_asr` 记录模型、试算次数 `previews`、是否复用 `reused`、收口时是否就绪 `ready_at_endpoint`、
-  是否补发 `fallback`、最终那次服务端推理耗时 `inference_ms`。测真实延迟时使用麦克风或
+  是否在同一 VPS 补发 HTTP `fallback`、最终那次服务端推理耗时 `inference_ms`。测真实延迟时使用麦克风或
   `run --wav ... --realtime`，注意 WAV 模式的音频时钟以 80 ms 为单位。
 
 ## 5. v1 接口

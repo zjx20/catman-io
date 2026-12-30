@@ -79,6 +79,7 @@ class ReplyDone:
 class TurnFailed:
     turn_id: str
     error: str
+    announced: bool = False
 
 
 @dataclass(frozen=True)
@@ -241,7 +242,8 @@ class Dialog:
                 return cmds
             return cmds + self._enter_idle(now)
         if isinstance(ev, TurnFailed) and self.state in (State.THINKING, State.SPEAKING):
-            cmds = [Beep("error"), self._end_turn(turn, "error")]
+            cmds = [] if ev.announced else [Beep("error")]
+            cmds.append(self._end_turn(turn, "error"))
             return cmds + self._enter_idle(now)
         return []
 

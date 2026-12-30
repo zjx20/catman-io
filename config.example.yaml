@@ -44,8 +44,9 @@ asr:
     early_ms: 200       # 静音达此值且尾帧齐全就试算，0 关闭试算；断句仍由 VAD 决定
     timeout: 8.0        # 秒，收口后最多再等这么久
     require_cantonese: true  # 新指令须判为粤语；紧接着的免唤醒追问可用普通话补单个参数
+    fallback_to_live: false  # 开启后，远端超时/断网/服务不可用时将本句原声及免唤醒跟进交给下方 Live
 
-live:                    # 开启后 run / webdemo 对话页跳过本地 ASR 和两个文本 LLM
+live:                    # 直接开启后 run / webdemo 对话页跳过所有 ASR 和两个文本 LLM
   enabled: false         # --live 也可单次开启。唤醒、端点检测和动作执行仍在本机
   model: gemini-4-live  # BidiGenerateContent。显式改成 gemini-live-1 时使用 Live Interactions
   api_key_env: GEMINI_API_KEY  # 也可用 GEMINI_API_KEY_FILE 或当前目录 gemini-aistudio-apikey.txt

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from catman_io.audio.frames import FRAME_SAMPLES
 from catman_io.dialog import Turn
 from catman_io.intent.normalize import normalize
 from catman_io.pipeline import Response
@@ -179,12 +180,23 @@ class LiveSession:
             self.failed = self._failure(exc)
             await self.close(abort=True, reset=False)
 
+    async def _send_buffered(self, turn: Turn) -> None:
+        """故障切换时整句已收齐，按帧连续补发，不按录音时长再次等待。"""
+        assert turn.audio is not None
+        while not self.failed and self.sent < len(turn.audio):
+            if turn.cancelled.is_set():
+                raise asyncio.CancelledError
+            await self.push(turn.audio[self.sent : self.sent + FRAME_SAMPLES])
+
     async def respond(self, turn: Turn, speak: Speak) -> Response:
         assert turn.audio is not None
         tools = self._turn_tools(turn)
         try:
-            # 起声缓冲和中间停顿已逐帧发出，此处只补收尾。activity_end 发出后绝不重试动作。
-            await self.push(turn.audio[self.sent :])
+            # 主路径只补收尾。切换时整句共用一次上传时限。activity_end 发出后绝不重试动作。
+            if turn.info.get("live_fallback"):
+                await asyncio.wait_for(self._send_buffered(turn), self.config.connect_timeout)
+            else:
+                await self.push(turn.audio[self.sent :])
             if self.failed or self.sent != len(turn.audio):
                 raise LiveError(self.failed or "incomplete Live input")
             self.turns += 1
@@ -207,7 +219,7 @@ class LiveSession:
             ):
                 if tools.completed:
                     await speak("".join(tools.completed) + "其餘嘅結果未確認到呀。", False)
-                else:
+                elif not turn.info.get("live_fallback"):  # 双端故障由流水线直接播离线语音
                     await speak(BUSY if remaining > 0 else UNAVAILABLE, False)
             return Response(ok=False, error=reason)
 

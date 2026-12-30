@@ -66,13 +66,18 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
 - **远程 ASR** 选择 `asr.backend: remote`，客户端依赖 `[remote]`，服务独立部署，接口见
   `deploy/sensevoice/README.md`。只推送 `Endpointer.take_audio()`，收口补齐末帧。提前结果不进入规则、动作、
   日志或字幕，须等 `Transcribe` 确认是完全相同的一句。重新唤醒可能复用同一个 Turn，要检查端点代次。
-  使用原版 SenseVoice 自动判语种，默认新指令只接受 `yue`。Live 开启后跳过远程 ASR。
-- **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）仅在 `--live` 或 `live.enabled` 时读取密钥。
+  使用原版 SenseVoice 自动判语种，默认新指令只接受 `yue`。直接开启 Live 会跳过远程 ASR。
+  `asr.remote.fallback_to_live` 默认为关，`config.remote.yaml` 显式开启。仅对话流水线在 `RemoteUnavailable`
+  且 VAD 收口后把本句 `turn.audio` 交给 Live，不补发 HTTP。免唤醒跟进沿用备用连接，重新唤醒恢复远端。
+  空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
+  遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
+- **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live`、`live.enabled`
+  或已启用的远端故障切换首次发生时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
   显式选择 `gemini-live-1` 时走 Live Interactions。两者不可混用握手格式或自动切换。
   `api_key_env` 指向环境变量，其次读对应的 `*_FILE`，默认还可读当前目录的 `gemini-aistudio-apikey.txt` 原文。
   禁止输出密钥、请求头和原始服务端错误。Live 使用 `aiohttp`（`live` 扩展），遵守 HTTPS_PROXY 和 NO_PROXY。
-  只发送 `Endpointer.take_audio()` 已确认的 PCM，收口补齐尾帧，不能发送 `wake_audio`。待机只保活，达到
+  只发送端点已确认的 PCM，流式时收口补齐尾帧，不能发送 `wake_audio`。直接使用 Live 时待机只保活，达到
   `idle_seconds` 断开。发完 `activity_end` 后不能自动重试动作。扬声器只播本机 TTS，模型的音频直接丢弃。
   `max_turns: 0` 默认不按轮数换连接。Gemini 4 Live 使用服务端滑动窗口。
   `history_turns` 和 `history_chars` 管意外换连接时保留的文字。只保留已完成的轮次，

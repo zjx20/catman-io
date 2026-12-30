@@ -1,14 +1,21 @@
-"""提示音：代码生成的短音，不带音频素材。唤醒、超时、出错、思考中、闹铃、没听清。"""
+"""代码生成的短提示音，及断网也能播放的粤语错误提示。"""
 
 from __future__ import annotations
 
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 
-from catman_io.audio.frames import SAMPLE_RATE, to_int16
+from catman_io.audio.frames import SAMPLE_RATE, read_wav, to_int16
 
 KINDS = ("wake", "timeout", "error", "thinking", "alarm", "reprompt")
+
+
+@cache
+def unavailable_audio() -> np.ndarray:
+    """随包的固定提示，使用 Edge zh-HK-HiuMaanNeural 合成，已裁掉首尾长静音。"""
+    return read_wav(Path(__file__).with_name("unavailable.wav"))
 
 
 def tone(

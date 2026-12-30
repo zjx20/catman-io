@@ -145,6 +145,7 @@ class DialogSession:
             api=False,
         )
         self.pipe.dialog.on_state = self._on_state
+        self.pipe.on_live_caption = self._on_caption
         if self.pipe.live:
             self.pipe.live.session.on_caption = self._on_caption
         self.thread = threading.Thread(target=self.pipe.run, name="webdemo-pipeline", daemon=True)
@@ -184,14 +185,17 @@ class DialogSession:
                 "tools": info.get("live_tools"),
                 "blocked": info.get("live_blocked"),
                 "retry_seconds": info.get("live_retry_seconds"),
-                "slots": info.get("slots") if self.pipe.live else None,
+                "live_fallback": info.get("live_fallback"),
+                "slots": info.get("slots") if info.get("live_model") else None,
                 "reply": info.get("reply_text", ""),
                 "error": info.get("error"),
                 "latency": {
                     "speech_start": rel(turn.t_speech_start, turn.t_wake),  # 唤醒后多久开口
                     "speech_end": rel(turn.t_speech_end, turn.t_wake),  # 唤醒后多久说完
                     "asr": round(info["asr_seconds"], 2) if "asr_seconds" in info else None,
-                    "live": rel(info.get("t_brain_first"), turn.t_speech_end) if self.pipe.live else None,
+                    "live": rel(info.get("t_brain_first"), turn.t_speech_end)
+                    if info.get("live_model")
+                    else None,
                     "progress": rel(info.get("t_progress"), turn.t_speech_end),
                     "first_audio": rel(info.get("t_first_audio"), turn.t_speech_end),  # 说完到出声
                     "reply_done": rel(turn.t_reply_done, turn.t_wake),  # 全程
@@ -205,7 +209,9 @@ class DialogSession:
     def hello(self) -> dict[str, Any]:
         p, cfg = self.pipe, self.cfg
         router = getattr(p.responder, "router", None)
-        memory = cfg.live.memory if p.live and cfg.live.memory.enabled else None
+        memory = (
+            cfg.live.memory if (p.live or cfg.live_fallback_enabled) and cfg.live.memory.enabled else None
+        )
         return {
             "type": "hello",
             "models": p.detector.names,
@@ -213,6 +219,7 @@ class DialogSession:
             "asr": p.asr is not None or p.live is not None,
             "asr_backend": cfg.live.model if p.live else cfg.asr.backend,
             "live": cfg.live.mode if p.live else None,
+            "live_fallback": cfg.live.model if cfg.live_fallback_enabled else None,
             "memory_days": memory.keep_days if memory else 0,
             "recent_turns": min(cfg.live.history_turns, memory.recent_turns) if memory else 0,
             "recent_hours": memory.recent_hours if memory else 0,

@@ -225,14 +225,21 @@ def test_dialog_websocket_flow(ready, tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fallback):
+    from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
+    from catman_io.asr.protocol import TOKEN_ENV
     from catman_io.config import Config
     from tests.test_live import FakeSocket, call, event, transcript
 
     cfg = Config(data_dir=str(tmp_path))
-    cfg.live.enabled = True
+    cfg.live.enabled = not fallback
+    if fallback:
+        cfg.asr.backend = "remote"
+        cfg.asr.remote.fallback_to_live = True
+        monkeypatch.setenv(TOKEN_ENV, "local-test-asr-only")
     cfg.live.web_max_clients = 1
     cfg.live.memory.enabled = True
     cfg.live.memory.keep_days = 14
@@ -247,14 +254,26 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch):
     monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
 
     async def run():
+        async def unavailable(request):
+            return web.Response(status=503)
+
         app = make_app(cfg=cfg, record_dir=tmp_path)
+        if fallback:
+            app.router.add_get("/v1/asr", unavailable)
         async with TestClient(TestServer(app)) as client:
+            if fallback:
+                cfg.asr.remote.url = str(client.make_url("/v1/asr"))
             with pytest.raises(aiohttp.WSServerHandshakeError) as exc:
                 await client.ws_connect("/ws/dialog", origin="https://invalid.example")
             assert exc.value.status == 403
             ws = await client.ws_connect("/ws/dialog", origin=str(client.make_url("/").origin()))
             hello = await ws.receive_json()
-            assert hello["live"] == "immersion" and hello["asr_backend"] == "gemini-4-live"
+            if fallback:
+                assert hello["live"] is None and hello["asr_backend"] == "remote"
+                assert hello["live_fallback"] == "gemini-4-live"
+            else:
+                assert hello["live"] == "immersion" and hello["asr_backend"] == "gemini-4-live"
+                assert hello["live_fallback"] is None
             assert hello["memory_days"] == 14
             assert hello["recent_turns"] == 3
             assert hello["recent_hours"] == hello["short_hours"] == 24
@@ -284,6 +303,7 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch):
                         return msg
 
             turn = await asyncio.wait_for(drain(), 5)
+            assert turn["live_fallback"] == ("asr_unavailable" if fallback else None)
             assert captions == [("user", "幫"), ("user", "幫我計五分鐘"), ("model", "好，五分鐘後叫你。")]
             assert turn["text"] == "幫我計五分鐘" and turn["slots"] == {"duration": 300}
             assert turn["tools"] == [{"name": "timer.set", "ok": True}]

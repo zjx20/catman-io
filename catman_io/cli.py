@@ -276,6 +276,8 @@ def _voice_config(args) -> Config:
 
         read_key(cfg.live)
         print(f"Gemini Live ({cfg.live.model}, {cfg.live.mode}): streaming speech after wake")
+    elif cfg.live_fallback_enabled:
+        print(f"ASR fallback to {cfg.live.model} enabled. On outage, Google receives speech and follow-ups.")
     return cfg
 
 
