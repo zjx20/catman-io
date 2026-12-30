@@ -164,8 +164,9 @@ def cmd_wake_file(args) -> int:
 def cmd_listen(args) -> int:
     """唤醒 → 端点检测 → 存整句 WAV → 识别。在设备上验证前半段管线用。"""
     import wave
+    from collections import deque
 
-    from catman_io.asr.remote import RemoteRecognizer
+    from catman_io.asr.remote import RemoteError, RemoteRecognizer, RemoteStream
     from catman_io.audio.frames import FRAME_SECONDS
     from catman_io.dialog import Dialog, ReplyDone, StartTurn, State, Transcribe, TurnEnded
     from catman_io.vad import SileroVAD
@@ -186,6 +187,22 @@ def cmd_listen(args) -> int:
                 raise
             print(f"asr disabled: {e}", file=sys.stderr)
     remote = asr if isinstance(asr, RemoteRecognizer) else None
+    pending: deque[tuple[RemoteStream, Path, float]] = deque()
+    rc = 0
+
+    def report_remote(*, wait: bool = False) -> None:
+        nonlocal rc
+        while pending and (wait or pending[0][0].done()):
+            stream, path, started = pending.popleft()
+            try:
+                tr = stream.result()
+            except RemoteError as exc:
+                print(f"\n  {path.name}: {exc}", file=sys.stderr)
+                rc = 1
+            else:
+                detail = f"lang={tr.language}, reused={stream.reused}"
+                print(f"\n  {path.name} asr ({time.monotonic() - started:.2f}s, {detail}): {tr.text!r}")
+
     saved = 0
     frames_seen = 0
     mic = None
@@ -209,6 +226,8 @@ def cmd_listen(args) -> int:
         max_frames = None
     print(f"listening for {', '.join(det.names)}; utterances go to {out_dir}  (Ctrl-C to stop)")
     try:
+        if remote:
+            remote.start()
         for frame in frames:
             frames_seen += 1
             now = clock()
@@ -220,8 +239,9 @@ def cmd_listen(args) -> int:
                 elif isinstance(cmd, Transcribe):
                     turn = cmd.turn
                     assert turn.audio is not None
-                    stream = remote.seal(turn.audio) if remote else None
                     path = out_dir / f"{turn.id}.wav"
+                    if remote:
+                        pending.append((remote.seal(turn.audio, detach=True), path, time.monotonic()))
                     with wave.open(str(path), "wb") as w:
                         w.setnchannels(1)
                         w.setsampwidth(2)
@@ -230,19 +250,18 @@ def cmd_listen(args) -> int:
                     saved += 1
                     dur = len(turn.audio) / 16000
                     sys.stdout.write(f"\n  utterance {dur:.2f}s -> {path}\n")
-                    if asr is not None:
+                    if asr is not None and not remote:
                         t0 = time.monotonic()
-                        tr = stream.result() if stream else asr.transcribe(turn.audio)
-                        detail = f", lang={tr.language}, reused={stream.reused}" if stream else ""
-                        sys.stdout.write(f"  asr ({time.monotonic() - t0:.2f}s{detail}): {tr.text!r}\n")
-                        if remote:
-                            remote.cancel()
+                        tr = asr.transcribe(turn.audio)
+                        sys.stdout.write(f"  asr ({time.monotonic() - t0:.2f}s): {tr.text!r}\n")
                     for c2 in dialog.on_event(now, ReplyDone(turn.id)):
                         assert isinstance(c2, TurnEnded)
                 elif isinstance(cmd, TurnEnded):
                     sys.stdout.write(f"\n  turn ended: {cmd.status}\n")
-            if remote and dialog.state == State.LISTENING:
-                remote.feed(dialog.endpointer)
+            if remote:
+                if dialog.state == State.LISTENING:
+                    remote.feed(dialog.endpointer)
+                report_remote()
             score = max(det.last_scores.values()) if det.last_scores else 0.0
             state = dialog.state.value
             sys.stdout.write(f"\r{state:<9} wake={score:4.2f} vad={prob:4.2f} |{'#' * int(prob * 20):<20}| ")
@@ -251,15 +270,16 @@ def cmd_listen(args) -> int:
                 break
             if wav_frames is not None and wav_frames.exhausted and dialog.state == State.IDLE:
                 break
+        report_remote(wait=True)
     except KeyboardInterrupt:
         pass
     finally:
         if remote:
-            remote.cancel()
+            remote.close()
         if mic is not None:
             mic.stop()
     print(f"\n{saved} utterance(s) saved")
-    return 0
+    return rc
 
 
 def _add_voice_mode_args(p: argparse.ArgumentParser) -> None:

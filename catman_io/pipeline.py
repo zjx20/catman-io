@@ -220,9 +220,11 @@ class VoicePipeline:
 
     def run(self) -> None:
         self._worker.start()
-        if self.api is not None:
-            self.api.start()
         try:
+            if self.remote:
+                self.remote.start()
+            if self.api is not None:
+                self.api.start()
             for frame in self.frames:
                 if self._stop.is_set():
                     break
@@ -303,7 +305,7 @@ class VoicePipeline:
             if self._continue_live and cmd.turn.followup:
                 self.jobs.put(("fallback", cmd.turn, "followup"))
                 return
-            # 固定这一句的连接。即使 worker 稍后才取任务，也不会读到下一回合的结果。
+            # 固定这一句的结果。即使 worker 稍后才取任务，也不会读到下一回合的转写。
             stream = self.remote.seal(cmd.turn.audio) if self.remote and cmd.turn.audio is not None else None
             self.jobs.put(("transcribe", cmd.turn, stream))
         elif isinstance(cmd, Cancel):
@@ -349,7 +351,7 @@ class VoicePipeline:
                 self.speaker.set_gen(None)
                 self.speaker.stop()
         if self.remote:
-            self.remote.cancel()
+            self.remote.close()
         self.jobs.put(None)
         self._worker.join(timeout=5.0)
         self.speaker.wait(timeout=2.0)

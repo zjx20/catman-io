@@ -5,43 +5,44 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import logging
 import math
-import threading
 import time
-from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from catman_io.audio.frames import SAMPLE_RATE
-from catman_io.config import ConfigError, RemoteAsrConfig
+from catman_io.config import RemoteAsrConfig
 
 from . import Transcript
-from .protocol import CHUNK_BYTES, LANGUAGES, MAX_PREVIEWS, MAX_SAMPLES, MIN_SAMPLES, MODEL, read_token
+from .protocol import LANGUAGES, MAX_PREVIEWS, MAX_SAMPLES, MIN_SAMPLES, MODEL
+from .remote_transport import (
+    Connection,
+    RemoteError,
+    RemoteTransport,
+    RemoteUnavailable,
+    io_timeout,
+    safe_error,
+)
 
 if TYPE_CHECKING:
-    import aiohttp
-
     from catman_io.vad.endpoint import Endpointer
 
 
-class RemoteError(RuntimeError):
-    """只带可公开的原因，绝不转发响应正文、URL、请求头或异常上下文。"""
+log = logging.getLogger(__name__)
 
 
-class RemoteUnavailable(RemoteError):
-    """网络或推理服务不可用，语音流水线可改走 Live。"""
+def _audio(audio: np.ndarray | None) -> memoryview:
+    if audio is None or audio.ndim != 1 or not MIN_SAMPLES <= len(audio) <= MAX_SAMPLES:
+        raise RemoteError("expected mono PCM between 80 ms and 65 seconds")
+    return memoryview(np.ascontiguousarray(audio, dtype="<i2")).cast("B")
 
 
-def _http_error(status: int) -> RemoteError:
-    error = RemoteUnavailable if status in (408, 429) or 500 <= status < 600 else RemoteError
-    return error(f"HTTP {status}")
-
-
-def _parse(data: bytes | str, samples: int) -> Transcript:
+def _parse(data: bytes | str, samples: int, transport: RemoteTransport) -> Transcript:
     try:
         result = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise RemoteError("invalid ASR response") from None
     if not isinstance(result, dict):
         raise RemoteError("invalid ASR response")
@@ -64,60 +65,40 @@ def _parse(data: bytes | str, samples: int) -> Transcript:
     ):
         raise RemoteError("invalid ASR response")
     text = result["text"]
+    transport.check_public(text)
     return Transcript(
         text, raw=text, language=result["language"], elapsed=ms / 1000, duration=samples / SAMPLE_RATE
     )
 
 
-async def _reject_redirect(*args) -> None:
-    raise RemoteError("ASR redirects are not allowed")
-
-
 class RemoteRecognizer:
-    """每条流水线一个实例。feed / seal / cancel 只由帧线程调用，单文件可直接 transcribe。"""
+    """对话启动时调用 start，退出时 close。帧线程只投递单句任务，独立的 transcribe 走 HTTP。"""
 
     def __init__(self, cfg: RemoteAsrConfig):
-        try:
-            import aiohttp  # noqa: F401
-            from yarl import URL
-        except ImportError:
-            raise RuntimeError("remote ASR requires pip install 'catman-io[remote]'") from None
-
-        try:
-            url = URL(cfg.url)
-            if not url.host or url.user is not None or url.password is not None or url.query or url.fragment:
-                raise ValueError
-            if url.scheme != "https" and not (
-                url.scheme == "http" and url.host in ("127.0.0.1", "localhost", "::1")
-            ):
-                raise ValueError
-            self.url = url
-        except ValueError:
-            raise ConfigError(
-                "asr.remote.url requires HTTPS or loopback HTTP without credentials/query"
-            ) from None
-        try:
-            self._token = read_token(cfg.token_env)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from None
         self.cfg = cfg
-        self.retry_http = True  # asr / listen 可补发，启用 Live 后由语音流水线关闭
+        self.transport = RemoteTransport(cfg)
+        self.retry_http = True  # 直接切换 Live 时禁用隐式 HTTP 补发
         self.current: RemoteStream | None = None
+        self._closed = False
 
-    def session(self) -> aiohttp.ClientSession:
-        import aiohttp
+    def start(self) -> None:
+        """异步预连接，不等待发现、DNS、握手或重试。"""
+        self.transport.start()
 
-        trace = aiohttp.TraceConfig()
-        trace.on_request_redirect.append(_reject_redirect)
-        return aiohttp.ClientSession(
-            headers={"Authorization": f"Bearer {self._token}"},
-            timeout=aiohttp.ClientTimeout(total=self.cfg.timeout),
-            trace_configs=[trace],
-            auto_decompress=False,
-        )
+    def close(self) -> None:
+        self._closed = True
+        self.cancel()
+        self.transport.close()
+
+    def __enter__(self) -> RemoteRecognizer:
+        self.start()
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.close()
 
     def feed(self, ep: Endpointer) -> None:
-        if self.current and self.current.generation != ep.generation:
+        if self.current and (self.current.generation != ep.generation or self.current.sealed):
             self.cancel()
         pcm = ep.take_audio()
         if pcm is not None:
@@ -127,11 +108,15 @@ class RemoteRecognizer:
         if self.current and ep.ready_for_preview(self.cfg.early_ms):
             self.current.preview()
 
-    def seal(self, audio: np.ndarray) -> RemoteStream:
-        if self.current is None:
+    def seal(self, audio: np.ndarray, *, detach: bool = False) -> RemoteStream:
+        """正常回合可由 cancel 打断。listen 将已保存的句子交给结果队列，继续采集下一句。"""
+        if self.current is None or self.current.sealed:
             self.current = RemoteStream(self)
-        self.current.seal(audio)
-        return self.current
+        stream = self.current
+        stream.seal(audio)
+        if detach:
+            self.current = None
+        return stream
 
     def cancel(self) -> None:
         if self.current:
@@ -139,13 +124,36 @@ class RemoteRecognizer:
             self.current = None
 
     def transcribe(self, audio: np.ndarray) -> Transcript:
-        stream = RemoteStream(self)
-        stream.seal(audio)
-        return stream.result()
+        """诊断命令按整句 POST。已有长连接时取它的直连地址，单独调用时按需发现。"""
+        if self._closed:
+            raise RemoteError("ASR recognizer closed")
+        pcm = _audio(audio)
+
+        async def post() -> Transcript:
+            try:
+                data = await self.transport.post(pcm)
+                return _parse(data, len(pcm) // 2, self.transport)
+            except Exception as exc:
+                url = self.transport.fallback(safe_error(exc), retry_http=True, streaming=False)
+                if not url:
+                    raise
+            return _parse(await self.transport.post(pcm, url), len(pcm) // 2, self.transport)
+
+        try:
+            if self.transport.loop is None:
+                return asyncio.run(asyncio.wait_for(post(), self.cfg.timeout))
+            task = asyncio.run_coroutine_threadsafe(post(), self.transport.loop)
+            try:
+                return task.result(timeout=self.cfg.timeout)
+            except concurrent.futures.TimeoutError:
+                task.cancel()
+                raise RemoteUnavailable("ASR timeout") from None
+        except Exception as exc:
+            raise safe_error(exc) from None
 
 
 class RemoteStream:
-    """只在有效发言期间启动一个 I/O 线程。每次停顿只算一次，等结果用 Future 阻塞，不轮询。"""
+    """一条发言的音频、试算及结果。多句共用连接，串行区一直覆盖到 ready。"""
 
     def __init__(self, owner: RemoteRecognizer, generation: int | None = None):
         self.owner = owner
@@ -156,14 +164,29 @@ class RemoteStream:
         self._final: np.ndarray | None = None
         self._deadline = 0.0
         self._result: concurrent.futures.Future[Transcript] = concurrent.futures.Future()
-        self._loop = asyncio.new_event_loop()
         # bytes 追加音频，int 试算指定长度，None 收口。单句输入总量有硬上限。
         self._queue: asyncio.Queue[bytes | int | None] = asyncio.Queue()
-        self._task = self._loop.create_task(self._run())
-        threading.Thread(target=self._work, name="remote-asr", daemon=True).start()
+        self._loop = owner.transport.start()
+        self._task: concurrent.futures.Future | None = asyncio.run_coroutine_threadsafe(
+            self._run(), self._loop
+        )
+        self._task.add_done_callback(self._finished)
+
+    @property
+    def sealed(self) -> bool:
+        return self._final is not None
+
+    def _finished(self, task: concurrent.futures.Future) -> None:
+        self._task = None  # 解除完成回调对整段音频的循环引用
+        if self._result.done():
+            return
+        if task.cancelled():
+            self._result.cancel()
+        elif (error := task.exception()) and self._result.set_running_or_notify_cancel():
+            self._result.set_exception(safe_error(error))
 
     def _put(self, item: bytes | int | None) -> None:
-        with suppress(RuntimeError):  # 出错提前关闭的连接，在 result() 统一汇报
+        if not self._result.done():
             self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
 
     def push(self, pcm: np.ndarray) -> None:
@@ -182,9 +205,12 @@ class RemoteStream:
         self._put(None)
 
     def cancel(self) -> None:
-        if self._result.cancel():
-            with suppress(RuntimeError):
-                self._loop.call_soon_threadsafe(self._task.cancel)
+        task = self._task
+        if self._result.cancel() and task:
+            task.cancel()
+
+    def done(self) -> bool:
+        return self._result.done() or (self.sealed and time.monotonic() >= self._deadline)
 
     def result(self) -> Transcript:
         try:
@@ -205,80 +231,53 @@ class RemoteStream:
             "inference_ms": round(transcript.elapsed * 1000, 1) if transcript else None,
         }
 
-    def _work(self) -> None:
-        import aiohttp
-
-        try:
-            self._loop.run_until_complete(self._task)
-        except asyncio.CancelledError:
-            self._result.cancel()
-        except Exception as exc:
-            with suppress(concurrent.futures.InvalidStateError):
-                reason = str(exc) if isinstance(exc, RemoteError) else type(exc).__name__
-                unavailable = isinstance(
-                    exc, (RemoteUnavailable, asyncio.TimeoutError, OSError, aiohttp.ClientError)
-                )
-                error = RemoteUnavailable if unavailable else RemoteError
-                self._result.set_exception(error(f"remote ASR failed: {reason}"))
-        finally:
-            self._loop.run_until_complete(self._loop.shutdown_asyncgens())
-            self._loop.close()
-
-    def _audio(self) -> memoryview:
-        audio = self._final
-        if audio is None or audio.ndim != 1 or not MIN_SAMPLES <= len(audio) <= MAX_SAMPLES:
-            raise RemoteError("expected mono PCM between 80 ms and 65 seconds")
-        return memoryview(np.ascontiguousarray(audio, dtype="<i2")).cast("B")
-
     async def _run(self) -> None:
-        import aiohttp
+        transport = self.owner.transport
+        async with transport.serial:
+            link = None
+            try:
+                link = await transport.connection()
+                tr = await self._stream(link)
+            except asyncio.CancelledError:
+                if link is not None:
+                    transport.discard(link)
+                raise
+            except Exception as exc:
+                error = safe_error(exc)
+                if link is not None:
+                    transport.discard(link, error)
+                url = transport.fallback(error, retry_http=self.owner.retry_http, streaming=True)
+                if not url:
+                    raise error from None
+                self.fallback = True
+                if not self.sealed:
+                    while await self._queue.get() is not None:
+                        pass
+                pcm = _audio(self._final)
+                # 直连和补发共享收口后的等待时间。不能等 worker 发现超时才停止上传。
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0 or self._result.cancelled():
+                    raise RemoteUnavailable("ASR timeout") from None
+                async with io_timeout(remaining):
+                    tr = _parse(await transport.post(pcm, url), len(pcm) // 2, transport)
+                if self._result.set_running_or_notify_cancel():
+                    self._result.set_result(tr)
+                return
 
-        async with self.owner.session() as session:
-            if self.generation is not None:
-                try:
-                    ws = await session.ws_connect(self.owner.url, max_msg_size=CHUNK_BYTES)
-                    try:
-                        tr = await self._stream(ws)
-                        self._result.set_result(tr)  # 无需等 WebSocket 关闭握手
-                        return
-                    finally:
-                        # 对端可能还在计算已取消的句子，不能让关闭握手长时间占住 I/O 线程。
-                        with suppress(asyncio.TimeoutError, aiohttp.ClientError, ConnectionError):
-                            await asyncio.wait_for(ws.close(), 1.0)
-                except aiohttp.WSServerHandshakeError as exc:
-                    raise _http_error(exc.status) from None
-                except (aiohttp.ClientConnectionError, ConnectionError):
-                    if self._result.done():
-                        return
-                    if not self.owner.retry_http:
-                        raise
-                    # 连接断开只补发一次最终音频，服务不执行动作。鉴权、过载和非法响应不重试。
-                    self.fallback = True
-            if self._final is None:
-                while await self._queue.get() is not None:
-                    pass
-            pcm = self._audio()
+            # 结果已确定，先交给应答器。重置的往返耗时不计入本轮，下一句仍需等到 ready。
+            if not self._result.set_running_or_notify_cancel():
+                transport.discard(link)
+                return
+            self._result.set_result(tr)
+            try:
+                reply = await link.request({"op": "reset"})
+                if json.loads(reply) != {"op": "ready"}:
+                    raise RemoteError("invalid ASR reset response")
+            except Exception as exc:
+                log.warning("ASR reset failed: %s", safe_error(exc))
+                transport.discard(link, safe_error(exc))
 
-            async def chunks():
-                for i in range(0, len(pcm), CHUNK_BYTES):
-                    yield pcm[i : i + CHUNK_BYTES].tobytes()
-
-            headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(pcm))}
-            async with session.post(
-                self.owner.url, data=chunks(), headers=headers, allow_redirects=False
-            ) as resp:
-                if resp.status != 200:
-                    raise _http_error(resp.status)
-                body = bytearray()
-                async for chunk in resp.content.iter_chunked(8192):
-                    body.extend(chunk)
-                    if len(body) > CHUNK_BYTES:
-                        raise RemoteError("invalid ASR response length")
-                self._result.set_result(_parse(bytes(body), len(pcm) // 2))
-
-    async def _stream(self, ws: aiohttp.ClientWebSocketResponse) -> Transcript:
-        import aiohttp
-
+    async def _stream(self, link: Connection) -> Transcript:
         sent = bytearray()
         candidate = None
         while True:
@@ -286,32 +285,24 @@ class RemoteStream:
             if isinstance(item, bytes):
                 candidate = None  # 换气后又开口，作废之前的结果，保留句中的停顿
                 sent.extend(item)
-                await _send(ws, item)
+                await link.send(item)
                 continue
             if item is None:
-                pcm = self._audio()
+                pcm = _audio(self._final)
                 if sent != pcm[: len(sent)]:
                     raise RemoteError("ASR audio prefix mismatch")
                 if candidate is not None and len(sent) == len(pcm):
                     self.reused = True
                     return candidate
-                await _send(ws, pcm[len(sent) :])  # 强制截断时补齐最后一帧
+                await link.send(pcm[len(sent) :])  # 强制截断时补齐最后一帧
                 samples = len(pcm) // 2
             else:
                 if item != self._samples or self.previews >= MAX_PREVIEWS:
                     continue  # 建连或前一次推理期间又开口，略过已经过期的试算
                 self.previews += 1
                 samples = item
-            await ws.send_json({"op": "recognize", "samples": samples})
-            msg = await asyncio.wait_for(ws.receive(), self.owner.cfg.timeout)
-            if msg.type != aiohttp.WSMsgType.TEXT:
-                raise ConnectionError
-            candidate = _parse(msg.data, samples)
+            data = await link.request({"op": "recognize", "samples": samples})
+            candidate = _parse(data, samples, self.owner.transport)
             if item is None:
                 return candidate
             self.ready = self._final is None
-
-
-async def _send(ws: aiohttp.ClientWebSocketResponse, data: bytes | memoryview) -> None:
-    for i in range(0, len(data), CHUNK_BYTES):
-        await ws.send_bytes(data[i : i + CHUNK_BYTES])

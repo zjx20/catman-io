@@ -40,6 +40,8 @@ asr:
   use_itn: true
   remote:               # 仅 backend=remote 时使用；模型、语种和线程由服务端控制
     url: http://127.0.0.1:8767/v1/asr  # 本机或 SSH 隧道；直连 VPS 用 https://
+    discovery_url: ""   # 如 https://gateway.example.com/asr/endpoint，配置后忽略 url
+    fallback_url: null  # 固定入口的 HTTP 兜底，空串关闭。null 的选择顺序见 deploy/sensevoice/README.md
     token_env: CATMAN_IO_ASR_TOKEN     # 也可设 CATMAN_IO_ASR_TOKEN_FILE 指向密钥文件
     early_ms: 200       # 静音达此值且尾帧齐全就试算，0 关闭试算；断句仍由 VAD 决定
     timeout: 8.0        # 秒，收口后最多再等这么久

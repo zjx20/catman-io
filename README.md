@@ -83,10 +83,14 @@ catman-io asr -c config.remote.yaml tests/data/negative_weather_wanlung.wav
 catman-io run -c config.remote.yaml
 ```
 
+**先升级服务端再升级客户端。** 设备启动时建立一条 WebSocket，空闲时用心跳保活，每句话之间重置音频。
+实例地址会改变时，把 `asr.remote.discovery_url` 设为固定入口，例如 `https://gateway.example.com/asr/endpoint`。
+客户端在建连和重连时发现直连地址。留空时使用 `asr.remote.url`。[地址发现及固定入口兜底](deploy/sensevoice/README.md#地址发现)
+
 有效语音边说边上传，停顿约 240 ms 后开始识别。仍等 VAD 确认说完才使用结果，继续说话会让旧结果作废。
 默认只执行判为粤语的新指令，普通话会收到用粤语重说的提示。需要示范粤语说法时用上面的 Live 模式。
 
-[远程配置](config.remote.yaml)已启用 `asr.remote.fallback_to_live`。VPS 断线、超时或服务不可用时，
+[远程配置](config.remote.yaml)已启用 `asr.remote.fallback_to_live`。本句遇到断线、超时或服务不可用时，
 设备将本句完整原声交给 Google 的 Gemini Live，后续免唤醒对话沿用同一会话。重新唤醒会再试 VPS。
 两端都不可用时，本机播放「而家連唔到語音助手，等陣再試吖。」无需联网合成。
 已有配置需显式加上 `asr.remote.fallback_to_live: true`，保持 `live.enabled: false`。

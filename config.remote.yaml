@@ -1,9 +1,11 @@
 # 在 Catman 设备上使用。连接 VPS 时从 CATMAN_IO_ASR_TOKEN 或 CATMAN_IO_ASR_TOKEN_FILE 读取令牌。
-# 本例连接本机的 SSH 隧道。VPS 故障时把本句原声交给 Gemini Live，详见 deploy/sensevoice/README.md。
+# 默认连接本机的 SSH 隧道。实例地址会变化时填写 discovery_url，部署顺序见 deploy/sensevoice/README.md。
 asr:
   backend: remote
   remote:
-    url: http://127.0.0.1:8767/v1/asr
+    url: http://127.0.0.1:8767/v1/asr   # 只在 discovery_url 留空时使用
+    discovery_url: ""   # 例如 https://gateway.example.com/asr/endpoint
+    fallback_url: null  # 当前配置直接切换 Live。想先走固定入口，填 https://gateway.example.com/asr/v1/asr
     early_ms: 200
     timeout: 4.0
     require_cantonese: true

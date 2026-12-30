@@ -65,7 +65,7 @@ class VadConfig:
 
 @dataclass
 class RemoteAsrConfig:
-    """一条音频一个连接，识别和语种判断都在 VPS 上做。"""
+    """设备复用一条识别连接，可通过固定入口发现当前实例。"""
 
     url: str = "http://127.0.0.1:8767/v1/asr"
     token_env: str = "CATMAN_IO_ASR_TOKEN"
@@ -73,10 +73,12 @@ class RemoteAsrConfig:
     timeout: float = 8.0
     require_cantonese: bool = True
     fallback_to_live: bool = False  # 明确授权故障时将当前句原声交给 Gemini Live
+    discovery_url: str = ""  # 配置后优先发现直连地址，忽略静态 url
+    fallback_url: str | None = None  # 显式指定固定入口，空串禁用。未指定时按故障切换策略决定
 
     def __post_init__(self) -> None:
-        if not self.url or not self.token_env:
-            raise ConfigError("asr.remote.url and asr.remote.token_env must not be empty")
+        if not (self.url or self.discovery_url) or not self.token_env:
+            raise ConfigError("asr.remote requires token_env and either url or discovery_url")
         if not 0 <= self.early_ms <= 60000:
             raise ConfigError("asr.remote.early_ms must be between 0 and 60000")
         if not 0 < self.timeout <= 60:

@@ -388,3 +388,42 @@ def test_config_is_explicit_and_direct_live_takes_precedence():
     cfg.live.enabled = False
     cfg.asr.backend = "none"
     assert not cfg.live_fallback_enabled
+
+
+@pytest.mark.parametrize(
+    "cause", ["discovery", "direct", "fixed", "fixed_success", "fixed_auth", "auth", "malformed"]
+)
+def test_discovery_and_live_fallback_order(cause, socket):
+    from tests.test_remote_connection import gateway
+
+    socket.events.extend([*transcript("幫我計五分鐘"), call(duration=300)])
+    with service(outage()) as direct, gateway() as (gw, cfg):
+        gw.url = direct.asr.remote.url
+        if cause.startswith("fixed") or cause in ("auth", "malformed"):
+            cfg.asr.remote.fallback_url = cfg.asr.remote.discovery_url.replace("/asr/endpoint", "/explicit")
+            gw.post_status = {"fixed": 503, "fixed_auth": 401}.get(cause, 200)
+        if cause == "auth":
+            gw.status = 401
+        if cause == "malformed":
+            gw.override = {"model": "unexpected"}
+        if cause == "discovery":
+            gw.status = 503
+        with pipeline(cfg) as pipe:
+            turn = utterance(pipe)
+            if cause in ("auth", "fixed_auth", "malformed"):
+                finish(pipe, speaking=False)
+                assert turn.status == "error"
+                if cause.endswith("auth"):
+                    assert "401" in turn.info["error"]
+                socket.factory.assert_not_called()
+            elif cause == "fixed_success":
+                finish(pipe)
+                assert turn.info["asr_text"] == "固定入口" and "live_fallback" not in turn.info
+                socket.factory.assert_not_called()
+            else:
+                finish(pipe)
+                assert turn.info["live_fallback"] == "asr_unavailable"
+                assert b"".join(socket.inputs) == turn.audio.tobytes()
+                assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [300]
+            expected = [("/explicit", turn.audio.tobytes())] if cause.startswith("fixed") else []
+            assert gw.posts == expected

@@ -67,9 +67,15 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
 - **远程 ASR** 选择 `asr.backend: remote`，客户端依赖 `[remote]`，服务独立部署，接口见
   `deploy/sensevoice/README.md`。只推送 `Endpointer.take_audio()`，收口补齐末帧。提前结果不进入规则、动作、
   日志或字幕，须等 `Transcribe` 确认是完全相同的一句。重新唤醒可能复用同一个 Turn，要检查端点代次。
+  `run`、`listen`、网页对话启动时调用 `RemoteRecognizer.start()`，退出时 `close()`。`remote_transport.py`
+  独占 I/O 线程、事件循环与长连接，空闲仍接收心跳。按句串行，采用最终结果后发送 `reset`，收到 `ready`
+  才能发下一句，取消未完成的句子要丢弃该连接。配置 `discovery_url` 时，每次重连须重新发现直连地址。
+  发现、HTTP 与 WebSocket 只用同一 Bearer，禁用代理和重定向。用 `pytest -q tests/test_remote_connection.py`
+  验证，不需要真实令牌或公网服务。
   使用原版 SenseVoice 自动判语种，默认新指令只接受 `yue`。直接开启 Live 会跳过远程 ASR。
   `asr.remote.fallback_to_live` 默认为关，`config.remote.yaml` 显式开启。仅对话流水线在 `RemoteUnavailable`
-  且 VAD 收口后把本句 `turn.audio` 交给 Live，不补发 HTTP。免唤醒跟进沿用备用连接，重新唤醒恢复远端。
+  且 VAD 收口后把本句 `turn.audio` 交给 Live，显式指定 `fallback_url` 时先向它补发一次 HTTP。
+  免唤醒跟进沿用备用 Live 连接，重新唤醒恢复远端。
   空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
   遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
 - **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live-only`（等效于 `--live`）、`live.enabled`
