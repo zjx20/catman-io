@@ -75,6 +75,7 @@ class RemoteAsrConfig:
     fallback_to_live: bool = False  # 明确授权故障时将当前句原声交给 Gemini Live
     discovery_url: str = ""  # 配置后优先发现直连地址，忽略静态 url
     fallback_url: str | None = None  # 显式指定固定入口，空串禁用。未指定时按故障切换策略决定
+    live_on_miss: bool = False  # 混合模式：非粤语或规则未命中的有效语音也交给 Live
 
     def __post_init__(self) -> None:
         if not (self.url or self.discovery_url) or not self.token_env:
@@ -127,7 +128,7 @@ class LiveMemoryConfig:
 
 @dataclass
 class LiveConfig:
-    """直接使用 Gemini，或在明确启用的远端 ASR 故障切换中使用。"""
+    """直接使用 Gemini，或在显式开启的混合对话和故障切换中使用。"""
 
     enabled: bool = False
     model: str = "gemini-4-live"
@@ -329,6 +330,14 @@ class Config:
     @property
     def live_fallback_enabled(self) -> bool:
         return not self.live.enabled and self.asr.backend == "remote" and self.asr.remote.fallback_to_live
+
+    @property
+    def hybrid_enabled(self) -> bool:
+        return not self.live.enabled and self.asr.backend == "remote" and self.asr.remote.live_on_miss
+
+    @property
+    def uses_live(self) -> bool:
+        return self.live.enabled or self.hybrid_enabled or self.live_fallback_enabled
 
     @property
     def tts_cache_dir(self) -> Path:

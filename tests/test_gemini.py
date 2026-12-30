@@ -99,6 +99,23 @@ def test_webdemo_live_only_overrides_remote_for_one_run(flag, monkeypatch):
     assert not configs[-1].live.enabled and configs[-1].live_fallback_enabled
 
 
+def test_hybrid_is_explicit_and_respects_voice_mode_overrides(monkeypatch, capsys):
+    assert not Config.load("config.remote.yaml").hybrid_enabled
+    assert not Config().asr.remote.live_on_miss
+    monkeypatch.setenv("GEMINI_API_KEY", "local-test-live")
+    args = argparse.Namespace(config="config.hybrid.yaml", live=False, no_asr=False, no_tts=False)
+    monkeypatch.setattr(gemini, "read_key", lambda _: pytest.fail("early key lookup"))
+    cfg = _voice_config(args)
+    assert cfg.hybrid_enabled and cfg.live_fallback_enabled and cfg.uses_live and not cfg.live.enabled
+    assert "rule misses" in capsys.readouterr().out
+    args.no_asr = True
+    assert not _voice_config(args).uses_live
+    args.no_asr, args.live = False, True
+    monkeypatch.setattr(gemini, "read_key", read_key)
+    live = _voice_config(args)
+    assert live.live.enabled and not live.hybrid_enabled and not live.live_fallback_enabled
+
+
 @pytest.mark.parametrize("command", ["run", "webdemo"])
 def test_live_only_and_no_asr_are_mutually_exclusive(command):
     with pytest.raises(SystemExit) as exc:

@@ -65,6 +65,12 @@ class TranscriptEmpty:
 
 
 @dataclass(frozen=True)
+class LiveStarted:
+    turn_id: str
+    config: LiveConfig
+
+
+@dataclass(frozen=True)
 class ReplyStarted:
     turn_id: str
 
@@ -87,7 +93,7 @@ class TimerFired:
     timer: Any
 
 
-Event = TranscriptEmpty | ReplyStarted | ReplyDone | TurnFailed | TimerFired
+Event = TranscriptEmpty | LiveStarted | ReplyStarted | ReplyDone | TurnFailed | TimerFired
 
 
 # ---- 状态机发出的命令 ----
@@ -219,6 +225,11 @@ class Dialog:
         turn = self.turn
         if turn is None or turn.id != ev.turn_id:
             return []  # 过期回合的事件
+        if isinstance(ev, LiveStarted) and self.state == State.THINKING:
+            # 首句收口时走的是 ASR。切到 Live 后才启用人声打断，丢弃上一句端点状态。
+            self.live = ev.config
+            self.endpointer.reset(followup=True)
+            return []
         if isinstance(ev, TranscriptEmpty) and self.state == State.THINKING:
             if self.cfg.reprompt_on_empty and not turn.reprompted and turn.kind == "voice":
                 turn.reprompted = True

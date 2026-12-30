@@ -1,0 +1,37 @@
+# 唤醒后先用远程 SenseVoice，粤语规则命中就地执行。其余有效语音和接管后的跟进原声发给 Google。
+# ASR 令牌从 CATMAN_IO_ASR_TOKEN 或 CATMAN_IO_ASR_TOKEN_FILE 读取。Gemini 密钥在首次接管时读取。
+data_dir: data/hybrid
+asr:
+  backend: remote
+  remote:
+    discovery_url: ""   # 使用动态实例时填固定入口，如 https://gateway.example.com/asr/endpoint
+    url: http://127.0.0.1:8767/v1/asr   # 仅在未配置发现地址时使用，例如 SSH 隧道
+    early_ms: 200
+    timeout: 4.0
+    require_cantonese: true
+    live_on_miss: true
+    fallback_to_live: true
+live:
+  enabled: false     # true 会跳过 SenseVoice。临时跳过可加 --live-only
+  model: gemini-4-live
+  mode: immersion
+  barge_in: true     # 只在 Live 接管后启用人声打断。没有回声消除时可关
+  web_max_clients: 1
+  memory:
+    enabled: true    # 单独的明文目录。仅记录 Live 回合，新会话会发送有效记忆和近期对话
+    recent_turns: 3
+vad:
+  trailing_silence_ms: 600
+  tail_pad_ms: 200
+  max_utterance_ms: 60000
+dialog:
+  followup_seconds: 6
+  followup_question_seconds: 12
+tts:
+  backend: edge
+  voice: zh-HK-HiuMaanNeural
+api:
+  enabled: false
+journal:
+  enabled: false
+  save_audio: false

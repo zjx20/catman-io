@@ -225,8 +225,8 @@ def test_dialog_websocket_flow(ready, tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("fallback", [False, True])
-def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fallback):
+@pytest.mark.parametrize("mode", ["direct", "outage", "hybrid"])
+def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, mode):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -235,10 +235,11 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fa
     from tests.test_live import FakeSocket, call, event, transcript
 
     cfg = Config(data_dir=str(tmp_path))
-    cfg.live.enabled = not fallback
-    if fallback:
+    cfg.live.enabled = mode == "direct"
+    if mode != "direct":
         cfg.asr.backend = "remote"
-        cfg.asr.remote.fallback_to_live = True
+        cfg.asr.remote.fallback_to_live = mode == "outage"
+        cfg.asr.remote.live_on_miss = mode == "hybrid"
         monkeypatch.setenv(TOKEN_ENV, "local-test-asr-only")
     cfg.live.web_max_clients = 1
     cfg.live.memory.enabled = True
@@ -258,17 +259,20 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fa
             return web.Response(status=503)
 
         app = make_app(cfg=cfg, record_dir=tmp_path)
-        if fallback:
+        if mode == "outage":
             app.router.add_get("/v1/asr", unavailable)
         async with TestClient(TestServer(app)) as client:
-            if fallback:
+            if mode == "outage":
                 cfg.asr.remote.url = str(client.make_url("/v1/asr"))
             with pytest.raises(aiohttp.WSServerHandshakeError) as exc:
                 await client.ws_connect("/ws/dialog", origin="https://invalid.example")
             assert exc.value.status == 403
             ws = await client.ws_connect("/ws/dialog", origin=str(client.make_url("/").origin()))
             hello = await ws.receive_json()
-            if fallback:
+            if mode == "hybrid":
+                assert hello["live"] == "immersion" and hello["asr_backend"] == "remote"
+                assert hello["live_on_miss"] == "gemini-4-live" and hello["live_fallback"] is None
+            elif mode == "outage":
                 assert hello["live"] is None and hello["asr_backend"] == "remote"
                 assert hello["live_fallback"] == "gemini-4-live"
             else:
@@ -303,7 +307,7 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fa
                         return msg
 
             turn = await asyncio.wait_for(drain(), 5)
-            assert turn["live_fallback"] == ("asr_unavailable" if fallback else None)
+            assert turn["live_fallback"] == {"outage": "asr_unavailable", "hybrid": "rule_miss"}.get(mode)
             assert captions == [("user", "幫"), ("user", "幫我計五分鐘"), ("model", "好，五分鐘後叫你。")]
             assert turn["text"] == "幫我計五分鐘" and turn["slots"] == {"duration": 300}
             assert turn["tools"] == [{"name": "timer.set", "ok": True}]
@@ -315,5 +319,14 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, fa
             await ws.close()
             assert await asyncio.to_thread(sock.closed.wait, 2)
 
-    asyncio.run(run())
+    if mode == "hybrid":
+        from catman_io.asr.server import make_app as asr_app
+        from tests.test_asr_server import TOKEN, Model
+        from tests.test_remote_asr import service
+
+        with service(asr_app(Model(), TOKEN)) as remote:
+            cfg.asr.remote.url = remote.asr.remote.url
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
     assert not sock.connected

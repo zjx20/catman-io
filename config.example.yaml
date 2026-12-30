@@ -46,6 +46,7 @@ asr:
     early_ms: 200       # 静音达此值且尾帧齐全就试算，0 关闭试算；断句仍由 VAD 决定
     timeout: 8.0        # 秒，收口后最多再等这么久
     require_cantonese: true  # 新指令须判为粤语；紧接着的免唤醒追问可用普通话补单个参数
+    live_on_miss: false  # 混合模式。粤语规则优先，其余有效语音和接管后的跟进原声交给 Live，跳过文本 LLM
     fallback_to_live: false  # 开启后，远端超时/断网/服务不可用时将本句原声及免唤醒跟进交给下方 Live
 
 live:                    # 直接开启后 run / webdemo 对话页跳过所有 ASR 和两个文本 LLM

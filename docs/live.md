@@ -51,10 +51,33 @@ Live 首次连接默认关闭浏览器额外降噪和自动增益，减少吃掉
 若希望优先使用 VPS 上的 SenseVoice，只在故障时把本句和免唤醒跟进交给 Live，
 请用[远程配置与故障切换](../deploy/sensevoice/README.md#故障切换)。这种模式等断句并确认故障才连接 Gemini。
 
+## 混合对话
+
+在 `run` 或 `webdemo` 使用 [config.hybrid.yaml](../config.hybrid.yaml)，先按
+[远程部署说明](../deploy/sensevoice/README.md)配置地址和令牌。现有的远程配置也可以只加
+`asr.remote.live_on_miss: true`，保持 `live.enabled: false`。这个开关与故障切换独立，默认关闭。
+
+1. 设备在唤醒后把语音流给 SenseVoice，等 VAD 断句才采纳最终结果。只有判为粤语的新指令才走本机规则。
+   紧接本机追问时仍允许用普通话补单个结构化参数。命中后在本机处理，执行失败也不会把同一动作转给 Live 重试。
+2. 拿到非空转写后，如果语种未判为粤语，或粤语规则未命中，设备就建立 Live 对话。
+   上传的是从端点缓冲取出的整句 PCM 原声，包含保留的首尾帧。设备不会把 SenseVoice 转写或唤醒录音
+   交给 Gemini，也不经过两个文本 LLM。
+   `immersion` 模式让 Gemini 重新听发音，普通话新指令先示范，`assistant` 允许多语种操作。
+   `tutor` 下所有非空语句都交给 Live 陪练，禁用规则动作。
+3. Live 接管后，免唤醒跟进和人声打断直接流给同一会话。设备继续做唤醒和 VAD，ASR 长连接仅保活。
+   开口确认后开始发音频，断句时只补齐尾帧。混合示例中普通跟进窗口为 6 秒，追问为 12 秒。
+   重新唤醒、窗口结束、停止或闹铃会关闭接管会话。下一次唤醒重新尝试 SenseVoice。
+4. 仅当另一个开关 `asr.remote.fallback_to_live` 打开时，远程识别暂时不可用也能发原声给 Live。
+   空转写按本机重听策略处理，鉴权和协议错误直接报错。两种开关都不会重放已经执行的动作。
+
+示例只记录 Live 回合，文字记忆在独立的 `data/hybrid` 目录。设 `live.memory.enabled: false` 可停用。
+网页对话页显示本轮的接管原因。启用回合日志时，`live_fallback` 会记下 `non_cantonese`、`rule_miss`、
+`tutor`、`asr_unavailable`、`followup` 或 `barge_in`。接管后，字幕与聊天记录使用 Live 的输入转写。
+
 ## 音频和工具
 
 1. 待机只在运行 catman-io 的主机做唤醒检测。网页会持续把麦克风音频送给这台主机。
-   叫「小貓人」时预先建立 [Gemini Live WebSocket](https://aistudio.google.com/docs/live-api/get-started-websocket)。
+   直接使用 Live 时，叫「小貓人」会预先建立 [Gemini Live WebSocket](https://aistudio.google.com/docs/live-api/get-started-websocket)。
    本地 Silero 确认用户开口后，从唤醒后的起声缓冲开始，边说边发 16 kHz 单声道 int16 PCM。
    每帧 80 ms，配置中的 560 ms 尾静音用于判断用户说完。若经常说到一半停顿或慢速跟读，
    可将 `vad.trailing_silence_ms` 增加到 960，代价是每句多等约 400 ms。
@@ -77,7 +100,8 @@ Live 首次连接默认关闭浏览器额外降噪和自动增益，减少吃掉
    复合任务可继续调用工具并汇总，断线时尽量先播报已确认的结果。每轮最多
    `live.max_tool_calls` 次。等待正式回答出声超过 `live.progress_after` 秒会提示一次，设成 0 可关闭。
    实测 Gemini 4 Live 的 WebSocket 拒绝单独请求 `TEXT` 输出。程序请求音频和双向转写，
-   丢弃模型原声，用本机动作回复、`speak` 工具文字或已收到的模型语音转写做合成。
+   提示词要求用 `speak` 工具交付教学、闲聊和追问的粤语文字。协议允许模型直接生成语音。
+   设备丢弃模型音频，用本机动作回复、`speak` 工具文字或已收到的模型语音转写做合成。
    未定稿的用户转写只显示在字幕中。
 5. Edge TTS 使用 `zh-HK-HiuMaanNeural`。固定短语后台预热，随机回复只查缓存。
    开始收到可解码的 MP3 后先播前半段，后续只追加未播放的采样点。

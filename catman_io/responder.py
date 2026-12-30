@@ -26,7 +26,7 @@ from catman_io.intent.llm import CHAT, DELEGATE
 from catman_io.intent.normalize import normalize
 from catman_io.intent.router import IntentRouter
 from catman_io.journal import Journal
-from catman_io.pipeline import Response
+from catman_io.pipeline import LiveHandoff, Response
 from catman_io.tts import SENTENCE_END
 
 log = logging.getLogger(__name__)
@@ -65,11 +65,16 @@ class IntentResponder:
 
     # ---- Responder 接口 ----
 
-    def respond(self, turn: Turn, transcript: Transcript, speak: Callable[[str], bool]) -> Response:
+    def respond(
+        self, turn: Turn, transcript: Transcript, speak: Callable[[str], bool]
+    ) -> Response | LiveHandoff:
         info = turn.info
+        hybrid = self.cfg.hybrid_enabled
+        if hybrid and self.cfg.live.mode == "tutor":
+            return LiveHandoff("tutor")
         restricted = (
             self.cfg.asr.backend == "remote"
-            and self.cfg.asr.remote.require_cantonese
+            and (hybrid or self.cfg.asr.remote.require_cantonese)
             and transcript.language != "yue"
         )
         pending = self.ctx.state.pop("pending", None)  # 只给一次机会：答非所问就作废
@@ -98,12 +103,16 @@ class IntentResponder:
                 return self._act(turn, filled, speak)
         if restricted:
             # 归一化会把「現在」改成「而家」，须在规则和文字 LLM 之前判断语种。
+            if hybrid:
+                return LiveHandoff("non_cantonese")
             info["tier"] = "language"
             info["t_intent_done"] = self.clock()
             return self._finish(
                 turn, speak, "可唔可以用廣東話再講一次呀？", "language", followup=True, remember=False
             )
         route = self.router.route(transcript.text, shadow_tag=turn.id)
+        if hybrid and (route.intent is None or route.intent.name == CHAT):
+            return LiveHandoff("rule_miss")
         info["t_intent_done"] = self.clock()
         info["text_normalized"] = route.normalized
         info["tier"] = route.tier
@@ -335,8 +344,10 @@ def build_responder(
     from catman_io.intent import rule_store
     from catman_io.intent.router import build_router
 
-    router = IntentRouter(rule_store(cfg)) if cfg.live.enabled else build_router(cfg)
-    brain = None if cfg.live.enabled else build_brain(cfg)
+    # 混合模式只在本机匹配规则，落空时由 Live 直接听原声，不启用文字 LLM 或影子请求。
+    use_live = cfg.live.enabled or cfg.hybrid_enabled
+    router = IntentRouter(rule_store(cfg)) if use_live else build_router(cfg)
+    brain = None if use_live else build_brain(cfg)
     catman = build_catman(cfg)
     timers = timers or TimerService()
     ctx = ActionContext(cfg=cfg, timers=timers, speaker=speaker, brain=brain, catman=catman, clock=clock)

@@ -209,22 +209,21 @@ class DialogSession:
     def hello(self) -> dict[str, Any]:
         p, cfg = self.pipe, self.cfg
         router = getattr(p.responder, "router", None)
-        memory = (
-            cfg.live.memory if (p.live or cfg.live_fallback_enabled) and cfg.live.memory.enabled else None
-        )
+        memory = cfg.live.memory if cfg.uses_live and cfg.live.memory.enabled else None
         return {
             "type": "hello",
             "models": p.detector.names,
             "threshold": p.detector.threshold,
             "asr": p.asr is not None or p.live is not None,
             "asr_backend": cfg.live.model if p.live else cfg.asr.backend,
-            "live": cfg.live.mode if p.live else None,
+            "live": cfg.live.mode if p.live or cfg.hybrid_enabled else None,
+            "live_on_miss": cfg.live.model if cfg.hybrid_enabled else None,
             "live_fallback": cfg.live.model if cfg.live_fallback_enabled else None,
             "memory_days": memory.keep_days if memory else 0,
             "recent_turns": min(cfg.live.history_turns, memory.recent_turns) if memory else 0,
             "recent_hours": memory.recent_hours if memory else 0,
             "short_hours": memory.short_hours if memory else 0,
-            "barge_in": bool(p.live and cfg.live.barge_in),
+            "barge_in": bool((p.live or cfg.hybrid_enabled) and cfg.live.barge_in),
             "tts": p.tts is not None,
             "tts_voice": cfg.tts.voice if p.tts is not None else "",
             "intents": len(router.rules.intents) if router is not None else 0,

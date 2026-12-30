@@ -9,6 +9,7 @@ asr:
     early_ms: 200
     timeout: 4.0
     require_cantonese: true
+    live_on_miss: false      # 设为 true 启用混合对话，普通话或规则未命中时也发送原声给 Live
     fallback_to_live: true   # 仅控制 VPS 故障时的自动切换
 vad:
   trailing_silence_ms: 600

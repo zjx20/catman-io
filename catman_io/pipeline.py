@@ -19,7 +19,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -36,6 +36,7 @@ from catman_io.dialog import (
     Deliver,
     Dialog,
     Event,
+    LiveStarted,
     ReplyDone,
     ReplyStarted,
     StartTurn,
@@ -73,6 +74,13 @@ class Response:
     info: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class LiveHandoff:
+    """规则层尚未播报或执行动作，交给 Live 听这句原声。"""
+
+    reason: str
+
+
 class ClockRef:
     """可以事后换掉的钟：部件先拿着它，pipeline 建好后再决定是墙钟还是音频时钟。"""
 
@@ -86,7 +94,9 @@ class ClockRef:
 class Responder(Protocol):
     """听清一句话之后该做什么。说话通过 ``speak(text)`` 回调（可多次，按句播）。"""
 
-    def respond(self, turn: Turn, transcript: Transcript, speak: Callable[[str], bool]) -> Response: ...
+    def respond(
+        self, turn: Turn, transcript: Transcript, speak: Callable[[str], bool]
+    ) -> Response | LiveHandoff: ...
 
     def deliver(self, turn: Turn, speak: Callable[[str], bool]) -> Response:
         """定时器到点之类的主动播报。"""
@@ -163,7 +173,7 @@ class VoicePipeline:
         self.realtime = realtime
         self.max_seconds = max_seconds
         self.live = live
-        # 备用连接只在 worker 确认远端不可用时创建。跟进窗口由帧线程管理。
+        # 仅在确认要交给 Live 时创建连接。跟进窗口由帧线程管理。
         self._fallback_live: LiveWorker | None = None
         self._continue_live = False
         self.on_live_caption: Callable[[Turn, str, str], None] | None = None
@@ -270,17 +280,18 @@ class VoicePipeline:
         if self._continue_live and (
             dets or self.dialog.state == State.IDLE or (self.dialog.turn and self.dialog.turn.kind != "voice")
         ):
-            # 新唤醒、窗口结束或闹铃都结束备用会话。下一句重新尝试 VPS。
+            # 新唤醒、窗口结束或闹铃都结束接管。下一句重新尝试 VPS。
             self._continue_live = False
+            self.dialog.live = None
             self.jobs.put(("end_fallback", None, None))
-        if self.live:
+        if self.live or self._continue_live:
             if self.dialog.state == State.LISTENING and self.dialog.turn:
                 audio = self.dialog.endpointer.take_audio()
                 if audio is not None:
                     self.jobs.put(("live", self.dialog.turn, audio))
             elif self.dialog.state == State.IDLE and previous_state != State.IDLE:
                 self.jobs.put(("park", None, None))
-        elif self.remote and not self._continue_live and self.dialog.state == State.LISTENING:
+        elif self.remote and self.dialog.state == State.LISTENING:
             self.remote.feed(self.dialog.endpointer)
         score = max(self.detector.last_scores.values()) if self.detector.last_scores else 0.0
         self.meter = {"state": self.dialog.state.value, "wake": score, "vad": prob}
@@ -299,14 +310,16 @@ class VoicePipeline:
             if self._ring:
                 cmd.turn.wake_audio = np.concatenate(list(self._ring))
             log.info("turn %s start (gen %d, followup=%s)", cmd.turn.id, cmd.turn.gen, cmd.turn.followup)
-            if self.live and cmd.turn.kind == "voice":
+            # 新唤醒也可能恰好打断了播报。只有免唤醒的跟进和插话才沿用 Live。
+            if self._continue_live and cmd.turn.t_wake is None and cmd.turn.kind == "voice":
+                cmd.turn.info["live_fallback"] = "barge_in" if cmd.turn.barge_in else "followup"
+            if cmd.turn.kind == "voice" and (self.live or cmd.turn.info.get("live_fallback")):
                 self.jobs.put(("live", cmd.turn, None))
         elif isinstance(cmd, Transcribe):
-            if self._continue_live and cmd.turn.followup:
-                self.jobs.put(("fallback", cmd.turn, "followup"))
-                return
             # 固定这一句的结果。即使 worker 稍后才取任务，也不会读到下一回合的转写。
-            stream = self.remote.seal(cmd.turn.audio) if self.remote and cmd.turn.audio is not None else None
+            stream = None
+            if self.remote and not self._continue_live and cmd.turn.audio is not None:
+                stream = self.remote.seal(cmd.turn.audio)
             self.jobs.put(("transcribe", cmd.turn, stream))
         elif isinstance(cmd, Cancel):
             cmd.turn.cancelled.set()
@@ -329,6 +342,9 @@ class VoicePipeline:
             self.jobs.put(("finish", cmd.turn, cmd.status))
             if cmd.turn.info.get("live_fallback"):
                 self._continue_live = True
+                if not self.dialog.live:
+                    # 只授权故障切换时仍只接受免唤醒跟进，不额外开启播报中的拾音。
+                    self.dialog.live = replace(self.cfg.live, barge_in=False)
         elif isinstance(cmd, Deliver):
             self.jobs.put(("deliver", cmd.turn, None))
 
@@ -385,8 +401,10 @@ class VoicePipeline:
                         self._fallback_live.close(abort=True)
                     continue
                 assert turn is not None
-                if kind == "live" and self.live:
-                    session = self.live.session
+                if kind == "live":
+                    live = self.live or self._fallback_live
+                    assert live is not None
+                    session = live.session
                     if (
                         arg is not None
                         and self.cfg.live.prewarm_clock
@@ -398,11 +416,9 @@ class VoicePipeline:
                         from catman_io.actions.builtin import time_reply
 
                         self.tts.prepare_clock(time_reply(session.responder.ctx.now()))
-                    self.live.feed(turn, arg)
+                    live.feed(turn, arg)
                 elif kind == "transcribe":
                     self._do_transcribe(turn, arg)
-                elif kind == "fallback":
-                    self._do_fallback(turn, arg)
                 elif kind == "deliver":
                     self._do_deliver(turn)
                 elif kind == "finish":
@@ -445,8 +461,9 @@ class VoicePipeline:
     def _do_transcribe(self, turn: Turn, stream: RemoteStream | None = None) -> None:
         if turn.cancelled.is_set() or turn.audio is None:
             return
-        if self.live:
-            live = self.live
+        if self.live or turn.info.get("live_fallback"):
+            live = self.live or self._fallback_live
+            assert live is not None
             self._respond(turn, lambda _: live.respond(turn, partial(self._speak_live, turn)))
             self.last_text = turn.info.get("asr_text", "")
             return
@@ -464,7 +481,7 @@ class VoicePipeline:
                     "wait_ms": round((time.perf_counter() - t0) * 1000),
                 }
                 if self.cfg.live_fallback_enabled and isinstance(exc, RemoteUnavailable):
-                    self._do_fallback(turn, "asr_unavailable")
+                    self._respond(turn, lambda _: self._handoff(turn, "asr_unavailable"))
                 else:
                     turn.info["error"] = str(exc)
                     self.events.put(TurnFailed(turn.id, str(exc)))
@@ -486,40 +503,51 @@ class VoicePipeline:
         if not transcript.text.strip():
             self.events.put(TranscriptEmpty(turn.id))
             return
-        self._respond(turn, lambda speak: self.responder.respond(turn, transcript, speak))
 
-    def _do_fallback(self, turn: Turn, reason: str) -> None:
+        def respond(speak: Callable[[str], bool]) -> Response:
+            result = self.responder.respond(turn, transcript, speak)
+            if isinstance(result, LiveHandoff):
+                if not self.cfg.hybrid_enabled:
+                    return Response(ok=False, error="Live handoff disabled")
+                return self._handoff(turn, result.reason)
+            return result
+
+        self._respond(turn, respond)
+
+    def _handoff(self, turn: Turn, reason: str) -> Response:
         """只接管尚未执行任何意图的整句。连接、工具和应答仍交给同一个 LiveWorker。"""
         if turn.cancelled.is_set() or turn.audio is None:
-            return
-        # 没听清后重说可能复用同一个 Turn，不让前一次的空转写混入 Live 的结果。
+            return Response(ok=False)
+        # 只保留识别耗时和语种供排查。Live 输入转写必须从空串开始，避免拼入 SenseVoice 文本。
+        stats = turn.info.get("remote_asr")
+        if stats and "error" not in stats and "asr_seconds" in turn.info:
+            stats.update(wait_ms=round(turn.info["asr_seconds"] * 1000), language=turn.info.get("asr_lang"))
         for key in ("asr_text", "asr_lang", "asr_seconds", "t_asr_done"):
             turn.info.pop(key, None)
         turn.info.update(live_fallback=reason, live_model=self.cfg.live.model, tier="live")
         log.info("turn %s: switching to Live (%s)", turn.id, reason)
+        try:
+            # 不能让旧的规则追问在 Live 结束后误用下一句的参数。
+            self.responder.ctx.state.pop("pending", None)
+            if self._fallback_live is None:
+                from catman_io.stream.gemini import GeminiSocket
+                from catman_io.stream.session import LiveSession, LiveWorker
 
-        def run(_) -> Response:
-            try:
-                # 不能让旧的规则追问在 Live 结束后误用下一句的参数。
-                self.responder.ctx.state.pop("pending", None)
-                if self._fallback_live is None:
-                    from catman_io.stream.gemini import GeminiSocket
-                    from catman_io.stream.session import LiveSession, LiveWorker
-
-                    session = LiveSession(self.responder, GeminiSocket(self.cfg.live))
-                    session.on_caption = self.on_live_caption
-                    self._fallback_live = LiveWorker(session)
-                self._fallback_live.feed(turn, None)
-                return self._fallback_live.respond(turn, partial(self._speak_live, turn))
-            except Exception as exc:
-                # 包括密钥缺失和初始化失败。异常可能含有敏感的代理或请求参数。
-                log.warning("turn %s: Live fallback failed (%s)", turn.id, type(exc).__name__)
-                turn.info["route_flags"] = ["llm_error"]
-                return Response(ok=False, error=f"Live fallback failed ({type(exc).__name__})")
-
-        self._respond(turn, run)
-        if not turn.cancelled.is_set():
-            self.last_text = turn.info.get("asr_text", "")
+                session = LiveSession(self.responder, GeminiSocket(self.cfg.live))
+                session.on_caption = self.on_live_caption
+                self._fallback_live = LiveWorker(session)
+            if self.cfg.hybrid_enabled:
+                self.events.put(LiveStarted(turn.id, self.cfg.live))
+            self._fallback_live.feed(turn, None)
+            return self._fallback_live.respond(turn, partial(self._speak_live, turn))
+        except Exception as exc:
+            # 包括密钥缺失和初始化失败。异常可能含有敏感的代理或请求参数。
+            log.warning("turn %s: Live handoff failed (%s)", turn.id, type(exc).__name__)
+            turn.info["route_flags"] = ["llm_error"]
+            return Response(ok=False, error=f"Live handoff failed ({type(exc).__name__})")
+        finally:
+            if not turn.cancelled.is_set():
+                self.last_text = turn.info.get("asr_text", "")
 
     def _play_unavailable(self, turn: Turn) -> None:
         from catman_io.stream.session import UNAVAILABLE
@@ -788,7 +816,7 @@ def _prewarm(tts: Any, cfg: Config, stop: threading.Event) -> None:
     from catman_io import responder as r
 
     phrases = [ERROR_PHRASE, r.NO_BRAIN_PHRASE, r.BRAIN_ERROR_PHRASE, r.DELEGATED_PHRASE, r.NO_CATMAN_PHRASE]
-    if cfg.live.enabled:
+    if cfg.live.enabled or cfg.hybrid_enabled:
         from catman_io.stream.session import BUSY, PROGRESS, UNAVAILABLE, UNCLEAR
         from catman_io.stream.tools import MEMORY_FORGOTTEN, MEMORY_SAVED, MEMORY_TEMPORARY, teaching_phrases
 

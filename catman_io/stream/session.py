@@ -181,7 +181,7 @@ class LiveSession:
             await self.close(abort=True, reset=False)
 
     async def _send_buffered(self, turn: Turn) -> None:
-        """故障切换时整句已收齐，按帧连续补发，不按录音时长再次等待。"""
+        """接管首句时连续发送整句原声。若已在流式发送，只补齐剩余帧。"""
         assert turn.audio is not None
         while not self.failed and self.sent < len(turn.audio):
             if turn.cancelled.is_set():

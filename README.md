@@ -4,8 +4,10 @@
 它面向已经做好远场拾音和降噪的音频设备，负责后面的一切——把处理过的音频变成"唤醒 → 听懂 → 回应"，
 运行在一台只有 CPU 的小主机上。
 
-支持两条语音路径，都在本机检测唤醒词、判断句子边界、执行动作和控制扬声器。
+支持三种对话模式，都在本机检测唤醒词、判断句子边界、执行动作和控制扬声器。
 
+- **[混合对话](config.hybrid.yaml)** 先让远程 SenseVoice 识别。常用粤语指令命中设备规则就直接执行。
+  其他有效语音交给 Gemini Live 听原声，后续免唤醒对话直接流给同一 Live 会话。
 - **Gemini 4 Live 粤语沉浸模式**适合内存紧张的小主机。唤醒后边听边发送原声，普通话指令先教粤语说法，
   收到粤语指令再调用本机工具。本机追问参数时，可以直接用普通话补答，例如「三分钟」。
   支持插话和连续调用工具，回复用 Edge TTS 的香港粤语音色播放。
@@ -88,13 +90,35 @@ catman-io run -c config.remote.yaml
 客户端在建连和重连时发现直连地址。留空时使用 `asr.remote.url`。[地址发现及固定入口兜底](deploy/sensevoice/README.md#地址发现)
 
 有效语音边说边上传，停顿约 240 ms 后开始识别。仍等 VAD 确认说完才使用结果，继续说话会让旧结果作废。
-默认只执行判为粤语的新指令，普通话会收到用粤语重说的提示。需要示范粤语说法时用上面的 Live 模式。
+默认只执行判为粤语的新指令，普通话会收到用粤语重说的提示。需要示范粤语说法时可开启混合对话。
 
 [远程配置](config.remote.yaml)已启用 `asr.remote.fallback_to_live`。本句遇到断线、超时或服务不可用时，
 设备将本句完整原声交给 Google 的 Gemini Live，后续免唤醒对话沿用同一会话。重新唤醒会再试 VPS。
 两端都不可用时，本机播放「而家連唔到語音助手，等陣再試吖。」无需联网合成。
 已有配置需显式加上 `asr.remote.fallback_to_live: true`，保持 `live.enabled: false`。
 将 `asr.remote.fallback_to_live` 设为 `false` 可关闭故障切换。[触发条件、超时与日志](deploy/sensevoice/README.md#故障切换)
+
+### 让 SenseVoice 处理常用指令，Gemini Live 接手对话
+
+沿用上述依赖、ASR 地址和令牌。在远程配置里加 `asr.remote.live_on_miss: true`，保持 `live.enabled: false`，
+或在[混合配置](config.hybrid.yaml)中填好识别服务地址后运行以下命令。
+
+```bash
+catman-io run -c config.hybrid.yaml
+catman-io webdemo -c config.hybrid.yaml  # 浏览器试用，打开 /dialog
+```
+
+| 场景 | 处理方式 |
+|---|---|
+| 唤醒后说粤语「而家幾點」 | SenseVoice 判为粤语且本机规则命中，直接报时。该句原声不会发给 Google |
+| 唤醒后说普通话「现在几点」 | Gemini 听完整原声，示范粤语说法 |
+| 紧接着用粤语问「而家幾點」 | 直接流给同一个 Gemini 会话，由工具读取本机时间 |
+| 问规则未覆盖的问题 | 断句后把原声交给 Gemini，按需调用工具或用粤语回答 |
+| 再叫「小貓人」、跟进超时或闹铃响起 | 结束接管，下次唤醒重新从 SenseVoice 开始 |
+
+混合配置允许在 ASR 故障时切到 Live，并单独在 `data/hybrid` 保存 Live 文字记忆。
+新会话向 Google 发送有效记忆和少量近期聊天供参考。规则处理的回合不写入 Live 聊天历史。
+详见[混合对话与原声范围](docs/live.md#混合对话)。
 
 要临时跳过 ASR，保留原配置，加 `--live-only` 即可。启动时只需 Gemini 密钥，无需 VPS 令牌。
 

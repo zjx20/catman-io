@@ -105,8 +105,12 @@
     if (lat.first_audio != null) parts.push(`说完到回答 ${lat.first_audio} s`);
     if (lat.reply_done != null) parts.push(`全程 ${lat.reply_done} s`);
     const notes = [new Date().toLocaleTimeString()];
-    if (m.live_fallback) notes.push(m.live_fallback === 'followup' ? 'Live 跟进' : '识别服务不可用，已切换 Live');
-    if (m.followup) notes.push('跟进');
+    if (m.live_fallback) notes.push(({
+      followup: 'Live 跟进', barge_in: 'Live 插话', rule_miss: '规则未命中，由 Live 回答',
+      non_cantonese: '未判为粤语，交给 Live 听原声', tutor: 'Live 陪练',
+      asr_unavailable: '识别服务不可用，已切换 Live',
+    })[m.live_fallback] || 'Live 接管');
+    if (m.followup && m.live_fallback !== 'followup') notes.push('跟进');
     if (m.barge_in) notes.push('打断了上一句');
     if (m.reprompted) notes.push('重听了一次');
     if (m.language) notes.push(({ yue: '粤语', zh: '普通话', other: '其他语言', unknown: '语种待确认' })[m.language] || m.language);
@@ -138,6 +142,7 @@
     const items = [
       ['唤醒模型', esc(h.models.join(', ')) + `（阈值 ${h.threshold}）`],
       ['识别', h.asr ? esc(h.asr_backend) : `<span class="off">未就绪</span>`],
+      ...(h.live_on_miss ? [['混合对话', esc(h.live_on_miss)]] : []),
       ...(h.live_fallback ? [['故障时切换到', esc(h.live_fallback)]] : []),
       ['合成', h.tts ? esc(h.tts_voice) : `<span class="off">关（回复只显示文字）</span>`],
       ['意图规则', `${h.intents} 条`],
@@ -156,9 +161,12 @@
     const hints = [];
     if (!h.asr) hints.push('识别器没加载：在服务端 pip install "catman-io[asr]" 并 catman-io setup --asr，再重启 webdemo。');
     if (!h.tts) hints.push('合成关着：config 里 tts.backend 设成 edge（要联网）就能听到回复。');
-    if (h.live) hints.push('已启用 Gemini Live。仅在唤醒和跟进窗口内向 Google 发送本轮人声。');
-    else if (h.live_fallback) hints.push('远程识别服务不可用时，会向 Google 发送本句和免唤醒跟进的原声。');
-    else if (!h.brain) hints.push('未接对话模型，开启 brain.llm 可以闲聊。');
+    if (h.live_on_miss) {
+      const trigger = h.live === 'tutor' ? '陪练模式下每次识别到有效语音' : '未判为粤语或规则未命中时';
+      hints.push(`${trigger}，向 Google 发送本句原声。接管后的跟进和插话直接交给 Live，重新唤醒恢复远程识别。`);
+    } else if (h.live) hints.push('已启用 Gemini Live。仅在唤醒和跟进窗口内向 Google 发送本轮人声。');
+    if (h.live_fallback) hints.push('远程识别服务不可用时，会向 Google 发送本句和免唤醒跟进的原声。');
+    if (!h.live && !h.live_fallback && !h.brain) hints.push('未接对话模型，开启 brain.llm 可以闲聊。');
     if (h.memory_days) {
       const recent = h.recent_turns ? `和近 ${h.recent_hours} 小时内最多 ${h.recent_turns} 轮聊天` : '';
       hints.push(`同一目录共享明文记录。新会话向 Google 发送有效记忆${recent}供参考，查历史时发送匹配片段。`);

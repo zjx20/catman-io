@@ -154,7 +154,7 @@ live:
   握手鉴权失败或发现响应非法时停止重试，请修正后重启客户端。
 - 固定兜底只在直连不可用时按整句 POST 一次，下一句优先用已恢复的直连。配置中显式写出
   `fallback_url` 时，固定入口先于 Live。空串 `""` 关闭 HTTP 补发。省略该项或填 `null` 时，
-  已启用 Live 的对话直接切换 Live。其余发现模式默认从 `/asr/endpoint` 推导同一网关的 `/asr/v1/asr`。
+  开启 `fallback_to_live` 的对话直接切换 Live。其余发现模式默认从 `/asr/endpoint` 推导同一网关的 `/asr/v1/asr`。
   静态模式沿用旧行为，只有连接中断才向原地址补发一次。超时后不会额外再等一个完整的 ASR 等待周期。
 - 上线前可用 `catman-io asr -c config.remote.yaml 录音.wav` 验证发现、令牌与 HTTP 转写。
   这是单独的 HTTP 诊断，按需发现，不额外占用 WebSocket 名额。
@@ -164,7 +164,8 @@ live:
 使用带有 `remote` 后端的 catman-io 代码，在项目根目录执行。下面的命令使用方案 A。
 可将[配置示例](../../config.remote.yaml)中的 `asr`、`vad` 和 `live` 节合并到现有配置，保留原设备的
 `data_dir`、音频设备、规则和 TTS 设置。示例已开启故障切换，已有部署需补装 `remote` 和 `live` 扩展。
-如果希望语音只发给 VPS，将 `asr.remote.fallback_to_live` 设为 `false`，可省去 Live 扩展和 Gemini 密钥。
+如果希望原声只发给 VPS，保持 `live.enabled`、`asr.remote.live_on_miss` 和 `asr.remote.fallback_to_live`
+都为 `false`，可省去 Live 扩展和 Gemini 密钥。
 
 ```sh
 export CATMAN_IO_ASR_TOKEN_FILE=/mnt/usb/catman-io/asr.token
@@ -190,6 +191,9 @@ catman-io run -c config.remote.yaml
   `asr.remote.require_cantonese` 默认开启。普通话或语种不确定的新指令会被请用粤语重说。
   只有紧接本机追问的免唤醒普通话回答可以补所问的单个结构化参数，例如「五分钟」。
   语言标签可能误判，`asr` 和 `listen` 仍会显示各语种的原始识别结果。
+- `asr.remote.live_on_miss: true` 启用[混合对话](../../docs/live.md#混合对话)。
+  新指令仅在识别为粤语且本机规则命中时走本机动作，其他非空语音交给 Live 重听原声。
+  此时 `require_cantonese: false` 也不会放开本机语种限制。想允许多语种发起动作可用 `live.mode: assistant`。
 - 想临时绕过 VPS，可用 `catman-io run -c config.remote.yaml --live-only`，网页对话把 `run` 换成 `webdemo`。
   `--live-only` 与 `--live` 等效，只需要 Gemini 密钥。去掉参数后按原配置启动。
   要长期跳过 ASR，设置 `live.enabled: true`。`--no-asr` 会连同 Live 一起关闭。
@@ -201,17 +205,17 @@ catman-io run -c config.remote.yaml
 Gemini 密钥只放在 Catman 端。首次切换时读取 `GEMINI_API_KEY`，其次读 `GEMINI_API_KEY_FILE` 指向的
 原始密钥文件，默认也可用当前目录的 `gemini-aistudio-apikey.txt`。需要代理时给 Catman 配置 `HTTPS_PROXY`。
 
-- 正常时只向 VPS 推送原声。连接失败、超时、断线、HTTP 408 / 429 / 5xx、服务繁忙或推理失败时，
+- 在仅启用故障切换的配置下，正常时只向 VPS 推送原声。连接失败、超时、断线、HTTP 408 / 429 / 5xx、服务繁忙或推理失败时，
   本机等 VAD 确认断句。若未显式指定固定兜底或兜底也暂时不可用，把这句话的完整音频分帧交给 Google。
   不发送唤醒前的音频。发现、直连或兜底鉴权失败或协议不合法时，直接报错，不触发 Live。
   示例在断句后最多再等 VPS 4 秒，提前收到错误就立即切换。长句推理较慢时可调大 `asr.remote.timeout`。
-- 识别成功但转写为空、非粤语、没匹配到规则、鉴权失败、数据不合协议或用户打断都不会触发切换。
+- 空转写、鉴权失败、数据不合协议或取消都不会触发切换。非粤语或规则未命中只在开启 `live_on_miss` 后触发接管。
   Live 使用 `live.mode` 的指令策略，示例的 `immersion` 仍要求用粤语发起动作。只执行一次，已执行的动作不会重放。
-- 切换后，免唤醒窗口内的跟进仍交给同一 Live 会话，保留追问。窗口结束、重新唤醒或闹铃会结束备用会话，
+- 切换后，免唤醒窗口内的跟进直接流给同一 Live 会话，保留追问。窗口结束、重新唤醒或闹铃会结束备用会话，
   下次唤醒先试 VPS。这里不套用直接使用 Live 时的待机保活。启用 `live.memory.enabled` 时会按 Live 设置带入文字记忆。
 - 如果 Gemini 也无法响应或密钥不可用，设备直接播出随包粤语提示「而家連唔到語音助手，等陣再試吖。」
   这句无需 Edge TTS 或网络。`--no-tts` 或 `tts.backend: none` 仍禁用语音。已完成的动作优先播真实结果。
-- 回合日志的 `live_fallback` 为 `asr_unavailable` 或 `followup`。前者还记录 `remote_asr.error`
+- 仅开启故障切换时，回合日志的 `live_fallback` 为 `asr_unavailable` 或 `followup`。前者还记录 `remote_asr.error`
   和断句后的 `remote_asr.wait_ms`。切换成功记为正常回合，`asr_backend` 为实际的 Live 模型名。
 
 ## 4. 提前识别和耗时

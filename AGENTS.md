@@ -25,6 +25,7 @@ CATMAN_IO_TEST_ASR_ROOT=data/models/asr pytest -q tests/test_asr.py  # 有识别
 catman-io run -c config.yaml                          # 整条流水线；--wav in.wav --out out.wav 离线跑
 catman-io webdemo -c config.live.yaml                 # /dialog 用浏览器麦克风测试 Gemini Live
 catman-io asr -c config.remote.yaml 录音.wav           # HTTP 整句测试，远程服务见 deploy/sensevoice/
+catman-io run -c config.hybrid.yaml                   # 远程识别后匹配粤语规则，落空后由 Live 接管
 catman-io run -c config.remote.yaml --live-only       # 本次跳过 ASR，直接使用 Gemini Live
 pytest -q tests/test_gemini.py tests/test_live.py tests/test_live_memory.py  # 本机回环 WebSocket 和假事件，不用真实 API
 pytest -q tests/test_live_stress.py                   # 压测驱动的离线测试
@@ -75,11 +76,13 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   使用原版 SenseVoice 自动判语种，默认新指令只接受 `yue`。直接开启 Live 会跳过远程 ASR。
   `asr.remote.fallback_to_live` 默认为关，`config.remote.yaml` 显式开启。仅对话流水线在 `RemoteUnavailable`
   且 VAD 收口后把本句 `turn.audio` 交给 Live，显式指定 `fallback_url` 时先向它补发一次 HTTP。
-  免唤醒跟进沿用备用 Live 连接，重新唤醒恢复远端。
+  `asr.remote.live_on_miss` 独立控制混合模式，默认关，`config.hybrid.yaml` 显式开启。先尝试本机补槽和
+  粤语规则。非粤语或规则未命中的非空结果由应答器返回 `LiveHandoff`，不调用文本模型、不开影子请求。
+  `tutor` 模式跳过规则动作。接管后免唤醒跟进和插话直接流给 Live，重新唤醒或窗口结束恢复远端。
   空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
   遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
 - **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live-only`（等效于 `--live`）、`live.enabled`
-  或已启用的远端故障切换首次发生时读取密钥。
+  或已启用的混合对话或故障切换首次接管时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
   显式选择 `gemini-live-1` 时走 Live Interactions。两者不可混用握手格式或自动切换。
   `api_key_env` 指向环境变量，其次读对应的 `*_FILE`，默认还可读当前目录的 `gemini-aistudio-apikey.txt` 原文。
