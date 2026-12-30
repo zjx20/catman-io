@@ -57,6 +57,15 @@ def test_pause_inside_sentence_does_not_end_it():
     assert len(utts[0].audio) == (5 + 4 + 5 + 2) * 1280  # 中间的停顿保留在句子里
 
 
+def test_default_max_utterance_is_60_seconds():
+    ep = Endpointer()
+    # 每帧 80 ms，连续发言到第 750 帧才应强制切句。
+    events = run(ep, [0.9] * 749)
+    assert len(events) == 1 and isinstance(events[0], SpeechStart)
+    (utt,) = ep.feed(FRAME, 0.9)
+    assert isinstance(utt, Utterance) and utt.forced and utt.t_end == 60.0
+
+
 def test_max_utterance_forces_end():
     cfg = VadConfig(max_utterance_ms=800, start_frames=1)
     ep = Endpointer(cfg)

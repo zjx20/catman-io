@@ -24,7 +24,7 @@ vad:                    # 端点检测：唤醒之后判断何时开口、何时
   pre_roll_ms: 300
   trailing_silence_ms: 600     # 停多久算说完；说话慢、常停顿就调大
   min_speech_ms: 200
-  max_utterance_ms: 12000
+  max_utterance_ms: 60000      # 单次发言最长 60 秒
   no_speech_timeout_ms: 5000   # 唤醒后多久没人说话就放弃
   followup_start_threshold: 0.8
   followup_start_frames: 3

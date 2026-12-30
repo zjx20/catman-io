@@ -54,7 +54,7 @@ class VadConfig:
     pre_roll_ms: int = 300  # 开始说之前多保留一点，免得吃掉第一个字
     trailing_silence_ms: int = 600  # 停多久算说完
     min_speech_ms: int = 200  # 短于这个的当噪声丢掉
-    max_utterance_ms: int = 12000  # 最长一句，超过强制切断
+    max_utterance_ms: int = 60000  # 单次发言达到上限时强制切句
     no_speech_timeout_ms: int = 5000  # 唤醒后多久没人说话就放弃
     tail_pad_ms: int = 200  # 切句时在最后一帧人声后多留一点
     followup_start_threshold: float = 0.8  # 免唤醒跟进时的更严格阈值

@@ -55,6 +55,7 @@ Live 首次连接默认关闭浏览器额外降噪和自动增益，减少吃掉
    本地 Silero 确认用户开口后，从唤醒后的起声缓冲开始，边说边发 16 kHz 单声道 int16 PCM。
    每帧 80 ms，配置中的 560 ms 尾静音用于判断用户说完。若经常说到一半停顿或慢速跟读，
    可将 `vad.trailing_silence_ms` 增加到 960，代价是每句多等约 400 ms。
+   单次发言默认最长 60 秒，达到上限时强制切句，可通过 `vad.max_utterance_ms` 调整。
 2. 默认使用 [Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live)（`gemini-4-live`）的
    `BidiGenerateContent` 协议和默认快速模式。关闭服务端自动 VAD，由本机发开始与结束消息。
    可手动把 `live.model` 改为 `gemini-live-1`，客户端会改用
