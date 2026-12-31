@@ -327,6 +327,11 @@ class IntentResponder:
 
     def _delegate(self, turn: Turn, intent: Intent, speak: Callable[[str], bool]) -> Response:
         task = str(intent.slots.get("task") or "").strip()
+        if self.cfg.voiceprint.enabled:
+            from catman_io.voiceprint.skill import concerns_profiles
+
+            if concerns_profiles(task):
+                return self._finish(turn, speak, "成員資料只可以喺本機管理。", "rule", remember=False)
         turn.info["delegated_task"] = task
         if self.catman is None:
             turn.info["action_ok"] = False

@@ -4,6 +4,11 @@ data_dir: data/voice
 voice:
   discovery_url: https://gateway.example.com/voice/endpoint
   token_env: CATMAN_IO_VOICE_TOKEN
+voiceprint:
+  enabled: false          # 需网关提供 services.speaker。只发唤醒词，成员模板留在设备
+live:
+  memory:
+    enabled: false        # 需要个人记忆时与 voiceprint 一同开启，仅保存 Live 问答
 asr:
   backend: remote
   remote:

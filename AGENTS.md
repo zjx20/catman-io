@@ -82,12 +82,18 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   `tutor` 模式跳过规则动作。接管后免唤醒跟进和插话直接流给 Live，重新唤醒或窗口结束恢复远端。
   空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
   遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
-- **Voice** 的 `voice.discovery_url` 是可选的外部网关。选用 `remote` 的 ASR 和 TTS 共用一个 `VoiceDiscovery`
+- **Voice** 的 `voice.discovery_url` 是可选的外部网关。远程 ASR、TTS 和可选声纹共用一个 `VoiceDiscovery`
   和一个 Bearer，各自保持独立的 WebSocket。网关契约和服务端扩展见 `deploy/voice/README.md`。
   旧 `asr.remote.discovery_url` 只接受原版 SenseVoice。统一发现时，模型标识与对应连接的发现结果核对。
   `tts.backend: remote` 逐包播放，取消后等终态再复用，否则丢弃连接。`tts.remote.fallback_to_edge` 默认关闭，
   只在明确启用、本句尚未提交音频且遇到临时故障时转发。设备无须安装推理库。测试用
   `pytest -q tests/test_voice_discovery.py tests/test_remote_tts.py tests/test_tts_server.py`。
+- **声纹**（`voiceprint/`）默认关闭。真实唤醒在提示音前异步发起一次，手动唤醒按访客处理。
+  `Turn.wake_session` 按唤醒绑定，插话和跟进沿用，不能从当前全局用户推断旧回合归属。
+  按最终采用的 `RemoteStream.received_at`、故障接管决定或纯 Live 首包锁定，不能等待或事后补认。
+  `services.speaker` 仅提取向量，成员和记忆在设备本地。档案操作只能从 ASR 专用分支或本机 CLI 进入，
+  不注册为普通意图、动作或工具。登记采样不走 ASR、Live 或日志。访客禁用个人存储与记忆工具。
+  见 `docs/voiceprint.md`，回归用 `pytest -q tests/test_voiceprint*.py`。
 - **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live-only`（等效于 `--live`）、`live.enabled`
   或已启用的混合对话或故障切换首次接管时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。

@@ -1,6 +1,6 @@
 # 在 VPS 运行 SenseVoice
 
-Catman 设备负责唤醒、VAD、规则、动作和播音。VPS 只收一条发言的 PCM，返回转写、语种和模型耗时。
+Catman 设备负责唤醒、VAD、规则、动作和播音。ASR 收一条发言的 PCM，返回转写、语种和模型耗时。
 设备不需要安装 sherpa-onnx。VPS 不需要麦克风、GPU、PyTorch 或 Gemini 密钥。服务不保存录音和转写。
 
 **升级时先更新 ASR 服务，再更新设备。** 先在所有实例重新构建镜像，用下文的 `reset` 消息确认能收到
@@ -10,7 +10,7 @@ Catman 设备负责唤醒、VAD、规则、动作和播音。VPS 只收一条发
 ## 1. 在 VPS 上启动
 
 使用带 Compose v2 和 BuildKit 的 Docker。保留仓库或部署包的目录结构，构建时会用到
-`catman_io/asr/` 和 `catman_io/audio/` 里的几个文件。以下命令从解压后的根目录或仓库根目录执行。
+`catman_io/asr/`、`catman_io/voiceprint/` 和 `catman_io/audio/` 里的文件。以下命令从解压后的根目录或仓库根目录执行。
 
 ```sh
 ./deploy/sensevoice/up
@@ -22,6 +22,13 @@ curl -fsS http://127.0.0.1:8767/healthz
 [模型发布包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2)。
 镜像内含原版 SenseVoice Small INT8，启用自动语种和 ITN。构建时校验压缩包，启动时校验权重和词表。
 模型预热完成后，健康检查返回 `{"status":"ok","model":"sense-voice-2024-07"}`。
+
+同一镜像还包含 [CAM++ 中英增强版](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx)。
+独立部署默认只运行 ASR。需要声纹时，在 `deploy/sensevoice/.env` 加入
+`SPEAKER_MODEL=/model/campplus.onnx` 后重新执行 `./deploy/sensevoice/up`。
+也可以向 Python 服务传 `--speaker-model`。加载成功时同端口增加 WebSocket `/v1/speaker`，
+健康检查多一个 `"speaker":"campplus-zh-en-advanced-v1"` 字段。权重校验或加载失败时只关闭此能力。
+声纹独占一个推理线程，单独计算连接名额，沿用本服务的 Bearer。详见[协议和网关配置](../voice/README.md#声纹协议)。
 
 升级后、设备接入前，可从项目根目录执行以下检查。它在容器内用同一条连接发送两段 80 ms 静音，
 核对每次的采样数和 `ready`，令牌只从容器环境读取。看到 `reset/ready OK` 即可更新设备。

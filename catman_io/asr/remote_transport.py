@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING
 
 from catman_io.config import RemoteAsrConfig
@@ -30,6 +31,7 @@ class Connection(VoiceConnection):
 
     label = "ASR"
     reply: asyncio.Future[str | RemoteError] | None = None
+    received_at: float = 0.0
 
     async def receive(self, data: str | bytes | RemoteError) -> None:
         if isinstance(data, bytes):
@@ -38,6 +40,7 @@ class Connection(VoiceConnection):
             if not isinstance(data, RemoteError):
                 raise RemoteError("unexpected ASR message")
             return
+        self.received_at = time.monotonic()
         self.reply.set_result(data)
 
     async def send(self, pcm: bytes | memoryview) -> None:
@@ -97,7 +100,7 @@ class RemoteTransport(VoiceTransport[Connection]):
             return self.discovery.parent / "v1" / "asr"
         return self.static if streaming and isinstance(error, Disconnected) else None
 
-    async def post(self, pcm: memoryview, url: URL | None = None) -> tuple[bytes, str]:
+    async def post(self, pcm: memoryview, url: URL | None = None) -> tuple[bytes, str, float]:
         async def chunks():
             for i in range(0, len(pcm), CHUNK_BYTES):
                 yield pcm[i : i + CHUNK_BYTES].tobytes()
@@ -114,4 +117,5 @@ class RemoteTransport(VoiceTransport[Connection]):
             async with session.post(
                 endpoint.url, data=chunks(), headers=headers, allow_redirects=False
             ) as resp:
-                return await read_body(resp), endpoint.model
+                # 收完响应体即截止，不能把 HTTP 会话清理耗时算作声纹可用的时间。
+                return await read_body(resp), endpoint.model, time.monotonic()

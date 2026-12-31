@@ -1,4 +1,4 @@
-"""ASR 和 TTS 各自独占 I/O 线程和长连接，只共用发现结果与传输规则。"""
+"""ASR、TTS 和声纹各自独占 I/O 线程和长连接，只共用发现结果与传输规则。"""
 
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ class VoiceConnection:
                 if len(msg.data) > CHUNK_BYTES:
                     raise RemoteError(f"invalid {self.label} WebSocket frame length")
                 await self.receive(msg.data)
+                del msg  # 空闲期间不额外持有上一块音频或声纹响应
         except Exception as exc:
             self.error = safe_error(exc, self.label)
             await self.receive(self.error)
@@ -142,9 +143,13 @@ class VoiceTransport(Generic[Link]):
 
     async def connection(self) -> Link:
         await self._settled.wait()
+        return self.connected()
+
+    def connected(self) -> Link:
+        """在所属 I/O 线程取已有连接。允许像声纹这样的可选请求直接放弃。"""
         if self._error:
             raise safe_error(self._error)
-        if self._link is None:
+        if self._link is None or not self._settled.is_set():
             raise Disconnected(f"{self.label} socket closed")
         self._link.check()
         return self._link

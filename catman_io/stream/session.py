@@ -61,6 +61,7 @@ class LiveSession:
         self.responder = responder
         self.config = responder.ctx.cfg.live
         self.memory = LiveMemory(responder.ctx.cfg)
+        self._wake = None
         self.socket = socket or GeminiSocket(self.config)
         self.rules = responder.router.rules
         self.turns = 0
@@ -86,6 +87,9 @@ class LiveSession:
             self.history.clear()
         if reset:
             self.practice = False
+            if self._wake is not None:
+                self._wake = None
+                self.memory = LiveMemory(self.responder.ctx.cfg)
         self.reconnect = False
         self.model_speaking = False
         self.can_resume = False
@@ -95,7 +99,7 @@ class LiveSession:
         """只在建连时调用。磁盘历史不进入活动回合队列，不能给追问补参数。"""
         cfg = self.config
         chat = history_seed(self.history, cfg.history_chars) if cfg.history_turns else ""
-        if not cfg.memory.enabled:
+        if not self.memory.enabled:
             return chat
         now = self.responder.ctx.now()
         if not self.history and cfg.history_turns and cfg.memory.recent_turns:
@@ -138,6 +142,15 @@ class LiveSession:
             log.info("Live standby ended: %s", self._failure(exc))
 
     async def start(self, turn: Turn) -> None:
+        cfg = self.responder.ctx.cfg
+        if cfg.voiceprint.enabled:
+            # 同一唤醒下的重连沿用归属。每次新唤醒（包括访客到访客）都清掉旧模型上下文。
+            wake = turn.wake_session
+            if wake is None or self._wake is not wake:
+                if self.socket.connected or self._wake is not None:
+                    await self.close(abort=True)
+                self._wake = wake
+                self.memory = wake.memory(cfg) if wake else LiveMemory(cfg)
         self.sent = 0
         self.failed = ""
         self.can_resume = False
@@ -158,12 +171,14 @@ class LiveSession:
             try:
                 seed = (
                     await asyncio.to_thread(self._history_seed)
-                    if self.config.memory.enabled
+                    if self.memory.enabled
                     else self._history_seed()
                 )
                 self.has_background = bool(seed)
                 await asyncio.wait_for(
-                    self.socket.connect(*setup(self.responder, self.rules), history=seed),
+                    self.socket.connect(
+                        *setup(self.responder, self.rules, member=self.memory.member), history=seed
+                    ),
                     self.config.connect_timeout,
                 )
                 turn.info["live_connect_ms"] = round((time.monotonic() - start) * 1000)

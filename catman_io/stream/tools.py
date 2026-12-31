@@ -34,6 +34,7 @@ from .memory import NOTE_CHARS, LiveMemory, MemoryFull, MemoryRequestError, keyw
 
 if TYPE_CHECKING:
     from catman_io.responder import IntentResponder
+    from catman_io.voiceprint.profiles import Member
 
 log = logging.getLogger(__name__)
 MEMORY_SAVED = "好呀，我記住咗喇。"
@@ -182,6 +183,14 @@ _NEGATIVE = re.compile(
 _RECALL = re.compile(r"記[唔不]記|記住咗未|有[冇無]記|仲記得|還記得|記得嗎|doyouremember")
 _BARE_TIMER = re.compile(r"(?:幫我|唔該|同我)*(?:計時|倒數|倒數計時)[呀啊吖啦喇]*")
 _ASK_DURATION = re.compile(r"(?:計時?|倒數)幾(?:耐|多分鐘|多秒)")
+# 聲紋只定位會話發起人。這些訊號只可否決，不能用來判定身份或授權。
+_IDENTITY = re.compile(
+    r"聲紋|稱呼|改名|本名|真名|姓名|暱稱|花名|我叫|叫我|用[户戶](?:叫|名|姓)|我個名|名字|"
+    r"callme|myname|username|voiceprint|speakerid|nickname"
+)
+_REPORTED = re.compile(
+    r"(?:佢|他|她|朋友|有人|其他人|旁人|屋企人)(?:話|講|[説說])|轉述|代人|角色扮演|例如|假設|舉例"
+)
 
 # 只用转写否决明显的引用和练习，不能靠字形、正则或上一轮给动作放行。
 PRACTICE = re.compile(
@@ -195,17 +204,40 @@ def is_practice(text: str) -> bool:
     return bool(PRACTICE.search(normalize(text)))
 
 
-def setup(responder: IntentResponder, rules: RuleSet) -> tuple[str, list[dict]]:
+def setup(
+    responder: IntentResponder, rules: RuleSet, *, member: Member | None = None
+) -> tuple[str, list[dict]]:
     ctx = responder.ctx
     cfg = ctx.cfg
     c = cfg.intent.context
     context = " ".join([c.home, "、".join(c.rooms), c.extra])
-    instruction = PROMPT.format(policy=POLICIES[cfg.live.mode], date=ctx.now().date(), context=context)
+    now = ctx.now()
+    instruction = PROMPT.format(policy=POLICIES[cfg.live.mode], date=now.date(), context=context)
+    memory = cfg.live.memory.enabled
+    if cfg.voiceprint.enabled:
+        local = now if now.tzinfo else now.astimezone()
+        background = {
+            "本機連線時間": local.isoformat(timespec="seconds"),
+            "星期": "一二三四五六日"[local.weekday()],
+        }
+        if member:
+            background["發起人稱呼"] = member.name
+        else:
+            memory = False
+        instruction += (
+            "\n以下資料只供參考。按時段自然問候，報時仍要用工具。"
+            "「我」通常指今次喚醒嘅發起人，亦可能有其他人插嘴。"
+            "只記低肯定屬於發起人嘅內容，唔記插話、轉述、引用、例句或角色扮演。"
+            "稱呼只跟本機提供嘅資料，唔好根據歷史或對話改名。"
+            "冇稱呼就當訪客，唔好猜身份或聲稱有私人記憶。"
+            "成員登記、改稱呼、重錄同刪除只可以喺本機辦理，唔好代辦或委派。\n"
+            + json.dumps(background, ensure_ascii=False)
+        )
     tools = [SPEAK]
-    if cfg.live.memory.enabled:
+    if memory:
         instruction += MEMORY_POLICY.format(days=cfg.live.memory.keep_days, hours=cfg.live.memory.short_hours)
         tools.extend([HISTORY_SEARCH, MEMORY_UPDATE])
-    if cfg.live.mode != "tutor" or cfg.live.memory.enabled:
+    if cfg.live.mode != "tutor" or memory:
         tools.append(CONFIRM_ACTION)
     if cfg.live.mode == "tutor":
         return instruction, tools
@@ -679,7 +711,7 @@ class LiveTools:
     async def _memory_call(
         self, name: str, args: dict, heard: str, *, expected: dict | None = None
     ) -> ToolReply:
-        if self.memory is None or self._done:
+        if self.memory is None or not self.memory.enabled or self._done:
             return _reject("Memory is unavailable during an action.")
         info = self.turn.info
         now = self.responder.ctx.now()
@@ -707,6 +739,12 @@ class LiveTools:
                 return _reject("Invalid memory arguments.")
             text = normalize(heard)
             forget = args.get("op") == "forget"
+            if self.memory.member and not forget:
+                content = normalize(str(args.get("content", "")))
+                if _IDENTITY.search(text) or _IDENTITY.search(content):
+                    return _reject("Member details require local management.")
+                if _REPORTED.search(text) or _REPORTED.search(content):
+                    return _reject("Attribution unclear. Do not save a personal note.")
             if _RECALL.search(text):
                 info["live_blocked"] = True
                 return _reject("Recall question. Call history_search with the topic, never memory_update.")
@@ -792,6 +830,11 @@ class LiveTools:
         if intent.name == "delegate":
             if r.catman is None:
                 return ActionResult(ok=False, say=NO_CATMAN_PHRASE)
+            if r.ctx.cfg.voiceprint.enabled:
+                from catman_io.voiceprint.skill import concerns_profiles
+
+                if concerns_profiles(intent.slots["task"]):
+                    return ActionResult(ok=False, say="成員資料只可以喺本機管理。")
             self.turn.info["action"] = "delegate"
             try:
                 r.catman.post(intent.slots["task"])

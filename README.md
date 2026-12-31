@@ -14,6 +14,10 @@
 - **转写与规则模式**可用本地 SenseVoice / WeNet 或 [VPS 上的 SenseVoice](deploy/sensevoice/README.md)。
   转写后在本机匹配 YAML 规则，按需接入文本模型和 catman。VPS 不可用时可以自动切换到 Gemini Live。
 
+三种模式都可以选用[唤醒声纹和个人记忆](docs/voiceprint.md)。设备把「小貓人」片段发给自建 Voice，
+在本机比对成员模板。首次识别或 Live 首包赶不上就按访客继续。同一次唤醒中的插话沿用发起人，
+下一次唤醒重新判断。默认关闭。
+
 ```
 拾音设备 ─► 采集(16 kHz · 80 ms/帧) ─► 唤醒词「小貓人」 ─► 端点检测(silero VAD) ─► 粤语识别(SenseVoice)
                                                                                         │
@@ -31,6 +35,7 @@
 | `catman_io.wakeword` + `training/wakeword` | 粤语唤醒词「小貓人」检测与训练流水线 | ✅ 可用，持续改进 |
 | `catman_io.vad` | silero VAD + 端点检测（何时开口、何时说完） | ✅ |
 | `catman_io.asr` | 本地 SenseVoice / WenetSpeech-Yue，远程 SenseVoice 与提前识别 | ✅ |
+| `catman_io.voiceprint` | 远程 CAM++ 提取声纹、本机成员管理、按唤醒隔离 Live 记忆 | ✅ |
 | `catman_io.intent` | 三层意图：规则 → LLM → 落空；归一化、槽位、回归用例 | ✅ |
 | `catman_io.actions` | 内置动作（報時 / 計時 / 音量 / 天氣…）与通用 http 动作 | ✅ |
 | `catman_io.brain` | 对话模型（OpenAI 兼容端点，流式，短期记忆）；catman 客户端 | ✅ |
@@ -64,7 +69,8 @@ catman-io webdemo -c config.live.yaml
 `catman-io run -c config.live.yaml`。已有 USB 试用环境可以用 [SSH 启动脚本](deploy/live/README.md)。
 
 [Live 配置](config.live.yaml)开启了[文字记忆](docs/live.md#文字记忆)。聊天历史存入 `data/live/history.jsonl`，
-最多 30 天、1 MiB。短期和长期记忆单独存入 `data/live/memories.jsonl`。同一目录的使用者共享明文记录。
+最多 30 天、1 MiB。短期和长期记忆单独存入 `data/live/memories.jsonl`。默认同一目录的使用者共享明文记录。
+启用声纹后只使用当前成员目录，访客没有个人历史和笔记。
 新会话会把有效记忆和近 24 小时内最多 3 轮聊天发给 Google 供参考。查询历史时还会发送匹配片段。
 `live.memory.recent_turns: 0` 可关闭近期聊天的自动导入，`live.memory.enabled: false` 可停用两份文件和记忆工具。
 回合日志、录音保存和本地管理 API 默认关闭。浏览器音频会持续传到运行

@@ -204,7 +204,7 @@ Snapshot = dict[str, Endpoint | RemoteError]
 
 
 class VoiceDiscovery:
-    """两个 I/O 线程共用一次查询。正常跨句不查，断线时重新查询，地址改变后在句间切换。"""
+    """各 I/O 线程共用一次查询。正常跨句不查，断线时重新查询，地址改变后在句间切换。"""
 
     def __init__(self, cfg: VoiceConfig):
         require_remote()
@@ -220,7 +220,7 @@ class VoiceDiscovery:
         if not isinstance(entries, dict):
             raise RemoteError("invalid voice services")
         services: Snapshot = {}
-        for name in ("asr", "tts"):
+        for name in ("asr", "tts", "speaker"):
             if name not in entries:
                 services[name] = RemoteUnavailable(f"{name.upper()} service unavailable")
                 continue

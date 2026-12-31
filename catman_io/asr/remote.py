@@ -129,12 +129,14 @@ class RemoteRecognizer:
 
         async def post() -> Transcript:
             try:
-                return _parse(*await self.transport.post(pcm), len(pcm) // 2, self.transport)
+                data, model, _ = await self.transport.post(pcm)
+                return _parse(data, model, len(pcm) // 2, self.transport)
             except Exception as exc:
                 url = self.transport.fallback(safe_error(exc), retry_http=True, streaming=False)
                 if not url:
                     raise
-            return _parse(*await self.transport.post(pcm, url), len(pcm) // 2, self.transport)
+            data, model, _ = await self.transport.post(pcm, url)
+            return _parse(data, model, len(pcm) // 2, self.transport)
 
         try:
             if self.transport.loop is None:
@@ -158,6 +160,7 @@ class RemoteStream:
         self.previews = 0
         self.model = "" if owner.transport.directory else MODEL
         self.reused = self.ready = self.fallback = False
+        self.received_at: float | None = None
         self._samples = self._requested = 0
         self._final: np.ndarray | None = None
         self._deadline = 0.0
@@ -258,7 +261,8 @@ class RemoteStream:
                 if remaining <= 0 or self._result.cancelled():
                     raise RemoteUnavailable("ASR timeout") from None
                 async with io_timeout(remaining):
-                    tr = _parse(*await transport.post(pcm, url), len(pcm) // 2, transport)
+                    data, model, self.received_at = await transport.post(pcm, url)
+                    tr = _parse(data, model, len(pcm) // 2, transport)
                 if self._result.set_running_or_notify_cancel():
                     self._result.set_result(tr)
                 return
@@ -301,6 +305,8 @@ class RemoteStream:
                 self.previews += 1
                 samples = item
             data = await link.request({"op": "recognize", "samples": samples})
+            # 只在采用结果后读取。作废的预览由下一个 recognize 覆盖，reset 不参与计时。
+            self.received_at = link.received_at
             candidate = _parse(data, self.model, samples, self.owner.transport)
             if item is None:
                 return candidate

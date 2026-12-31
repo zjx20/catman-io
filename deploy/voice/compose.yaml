@@ -6,6 +6,8 @@ services:
       service: sensevoice
     # 两核单人对话按先听后说配置，避免 ASR 默认占满大实例。
     command: ["--threads", "${ASR_THREADS:-2}", "--max-clients", "${ASR_MAX_CLIENTS:-4}"]
+    environment:
+      SPEAKER_MODEL: ${SPEAKER_MODEL-/model/campplus.onnx}
   pokka:
     extends:
       file: ../pokka/compose.yaml

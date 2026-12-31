@@ -15,6 +15,7 @@ gemini-aistudio-apikey.txt
 memory.jsonl
 history.jsonl
 memories.jsonl
+profiles/
 config.yaml
 
 # 训练产物（音频、特征、检查点）体积大，不进仓库；导出的最终模型手动 install 到 catman_io/wakeword/models/

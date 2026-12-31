@@ -11,12 +11,14 @@ import secrets
 import tempfile
 import threading
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 
 import zhconv
 
 from catman_io.config import Config
 from catman_io.dialog import Turn
+from catman_io.voiceprint.profiles import Member, Profiles
 
 log = logging.getLogger(__name__)
 # 一个 webdemo 进程里的多个浏览器会话共享文件，追加和替换要互斥。
@@ -119,13 +121,38 @@ def _regex(pattern: str):
 
 
 class LiveMemory:
-    def __init__(self, cfg: Config):
-        self.path = cfg.data_path / "history.jsonl"
-        self.notes_path = cfg.data_path / "memories.jsonl"
+    def __init__(self, cfg: Config, member: Member | None = None):
+        self.profiles = Profiles(cfg) if cfg.voiceprint.enabled else None
+        self.member = member
+        root = cfg.data_path
+        if self.profiles:
+            # 访客在所有入口都被拒绝。即使有旧版共享文件，也绝不回退到共享目录。
+            root = self.profiles.root / (member.key if member else ".guest")
+        self.path = root / "history.jsonl"
+        self.notes_path = root / "memories.jsonl"
         self.config = cfg.live.memory
         self._cleaned: dt.date | None = None
 
+    @property
+    def enabled(self) -> bool:
+        return self.config.enabled and (self.profiles is None or self.member is not None)
+
+    @contextmanager
+    def _access(self):
+        with _LOCK:
+            if not self.profiles:
+                yield
+                return
+            if self.member is None:
+                raise OSError("no member")
+            with self.profiles.access(self.member):
+                if self.path.is_symlink() or self.notes_path.is_symlink():
+                    raise OSError("invalid member memory path")
+                yield
+
     def _migrate(self) -> None:
+        if self.profiles:
+            return
         # 早期版本把聊天历史称作 memory。两份文件同时存在时不覆盖任何一份。
         old = self.path.with_name("memory.jsonl")
         if not self.path.exists() and old.is_file():
@@ -136,7 +163,8 @@ class LiveMemory:
         info = turn.info
         intent = info.get("intent")
         if (
-            not self.config.enabled
+            not self.enabled
+            or info.get("tier") == "member"
             or status != "ok"
             or turn.kind != "voice"
             or turn.cancelled.is_set()
@@ -161,7 +189,7 @@ class LiveMemory:
             row["kind"] = "command"
         try:
             data = _line(row)
-            with _LOCK:
+            with self._access():
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self._prune(now.date(), len(data))
                 with open(self.path, "ab", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
@@ -201,9 +229,9 @@ class LiveMemory:
     def recent(self, now: dt.datetime, turns: int) -> list[dict]:
         """只读文件尾部，唤醒时不扫描整份聊天历史。已执行的动作和记忆维护不自动带入新会话。"""
         count = min(turns, self.config.recent_turns)
-        if not self.config.enabled or count <= 0:
+        if not self.enabled or count <= 0:
             return []
-        with _LOCK:
+        with self._access():
             self._migrate()
             try:
                 with self.path.open("rb") as f:
@@ -242,7 +270,7 @@ class LiveMemory:
         days: int | None = None,
     ) -> list[dict]:
         """关键词按命中数、正则按时间排序。限定说话方时也只返回该方片段。"""
-        if not self.config.enabled or (not terms and pattern is None):
+        if not self.enabled or (not terms and pattern is None):
             return []
         if source not in ("both", "user", "assistant"):
             raise MemoryRequestError("Use both, user or assistant.")
@@ -250,7 +278,7 @@ class LiveMemory:
             raise MemoryRequestError("Use a valid number of days within the retention period.")
         fields = ("user", "assistant") if source == "both" else (source,)
         expr = _regex(pattern) if pattern is not None else None
-        with _LOCK:
+        with self._access():
             self._prune(now.date())
             try:
                 data = self.path.read_bytes()
@@ -350,9 +378,9 @@ class LiveMemory:
 
     def active(self, now: dt.datetime) -> list[dict]:
         """返回能放进两类预算的最新笔记。配置缩小时也不自动删除长期记忆。"""
-        if not self.config.enabled:
+        if not self.enabled:
             return []
-        with _LOCK:
+        with self._access():
             notes = self._notes(now)
         short = [n for n in notes if n["expires_at"] is not None]
         long = [n for n in notes if n["expires_at"] is None]
@@ -372,7 +400,7 @@ class LiveMemory:
         expected: dict | None = None,
     ) -> dict:
         """预检仅返回本地快照（{} 表示新增）。确认时在同一把锁内核对目标并写入。"""
-        if not self.config.enabled or op not in ("save", "forget"):
+        if not self.enabled or op not in ("save", "forget"):
             raise MemoryRequestError("Invalid memory operation.")
         if note_id is not None and (not isinstance(note_id, str) or not note_id):
             raise MemoryRequestError("Use an existing memory ID.")
@@ -385,7 +413,7 @@ class LiveMemory:
             if not isinstance(content, str) or len(content) > NOTE_CHARS or not _plain(content):
                 raise MemoryRequestError("Use a short, nonempty memory.")
             content = " ".join(content.split())
-        with _LOCK:
+        with self._access():
             notes = self._notes(now, prune=not preview)
             if note_id is None:
                 note_id = next((n["id"] for n in notes if n["content"] == content), None)

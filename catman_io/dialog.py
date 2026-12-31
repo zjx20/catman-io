@@ -13,12 +13,15 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from catman_io.config import DialogConfig, LiveConfig, VadConfig
 from catman_io.vad.endpoint import Endpointer, NoSpeech, SpeechStart, Utterance
+
+if TYPE_CHECKING:
+    from catman_io.voiceprint.session import WakeSession
 
 
 class State(str, enum.Enum):
@@ -54,6 +57,8 @@ class Turn:
     payload: Any = None
     info: dict[str, Any] = field(default_factory=dict)  # pipeline / worker 往里放识别结果、延迟等
     cancelled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+    # 私有上下文不经过 info，日志、工具和网页不序列化它。
+    wake_session: WakeSession | None = field(default=None, repr=False, compare=False)
 
 
 # ---- 其他线程送来的事件 ----
@@ -79,6 +84,8 @@ class ReplyStarted:
 class ReplyDone:
     turn_id: str
     followup: bool = False  # 动作要求追问（用更长的跟进窗口）
+    sample: bool = False  # 登记中只接收下一次唤醒词，不打开普通端点器
+    end_session: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,11 @@ class Transcribe:
 
 
 @dataclass(frozen=True)
+class CollectSample:
+    turn: Turn
+
+
+@dataclass(frozen=True)
 class Cancel:
     turn: Turn
 
@@ -135,15 +147,22 @@ class Deliver:
     turn: Turn  # kind == alarm：播闹铃并念定时器内容
 
 
-Command = Beep | StartTurn | Transcribe | Cancel | StopSpeaking | TurnEnded | Deliver
+Command = Beep | StartTurn | Transcribe | CollectSample | Cancel | StopSpeaking | TurnEnded | Deliver
 
 
 class Dialog:
     def __init__(
-        self, cfg: DialogConfig | None = None, vad: VadConfig | None = None, *, live: LiveConfig | None = None
+        self,
+        cfg: DialogConfig | None = None,
+        vad: VadConfig | None = None,
+        *,
+        live: LiveConfig | None = None,
+        split_wakes: bool = False,
     ):
         self.cfg = cfg or DialogConfig()
         self.live = live
+        self.split_wakes = split_wakes
+        self.collecting = False
         self.endpointer = Endpointer(vad or VadConfig())
         self.state = State.IDLE
         self.turn: Turn | None = None
@@ -159,6 +178,15 @@ class Dialog:
 
     def on_frame(self, now: float, frame: np.ndarray, wake: Sequence[Any], prob: float) -> list[Command]:
         """每帧调用。wake 是这一帧的唤醒检测结果（有则视为唤醒），prob 是这一帧的人声概率。"""
+        if self.collecting and not (wake and getattr(wake[0], "model", None) == "manual"):
+            if now - self.t_state >= self._followup_window:
+                return self._enter_idle(now)
+            if not wake or (now - self.t_state) * 1000 < self.endpointer.cfg.followup_guard_ms:
+                return []
+            turn = self._new_turn(now, kind="voice")
+            turn.followup = True
+            self._enter(State.THINKING, now)
+            return [StartTurn(turn), CollectSample(turn)]
         if wake:
             return self._on_wake(now, wake[0])
         if self.state == State.LISTENING:
@@ -246,9 +274,10 @@ class Dialog:
             turn.t_reply_done = now
             cmds = [self._end_turn(turn, "ok")]
             window = self.cfg.followup_question_seconds if ev.followup else self.cfg.followup_seconds
-            if window > 0:
+            if window > 0 and not ev.end_session:
                 self._followup_window = window
                 self.endpointer.reset(followup=True)
+                self.collecting = ev.sample
                 self._enter(State.FOLLOWUP, now)
                 return cmds
             return cmds + self._enter_idle(now)
@@ -263,7 +292,8 @@ class Dialog:
     def _on_wake(self, now: float, det: Any) -> list[Command]:
         cmds: list[Command] = []
         if (
-            not self.live
+            not self.split_wakes
+            and not self.live
             and self.state == State.LISTENING
             and self.turn is not None
             and self.turn.kind == "voice"
@@ -332,6 +362,8 @@ class Dialog:
         return TurnEnded(turn, status)
 
     def _enter(self, state: State, now: float) -> None:
+        if state != State.FOLLOWUP:
+            self.collecting = False
         self.state = state
         self.t_state = now
         if self.live and state in (State.THINKING, State.SPEAKING):

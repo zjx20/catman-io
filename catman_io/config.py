@@ -76,6 +76,23 @@ class VoiceConfig:
 
 
 @dataclass
+class VoiceprintConfig:
+    """只在真实唤醒时发送唤醒词，沿用 voice.token_env。"""
+
+    enabled: bool = False
+    url: str = ""  # 未配置统一发现时可显式指定直连地址
+    timeout: float = 2.0  # 网络请求上限，主流程永远不等待
+    threshold: float = 0.55
+    margin: float = 0.08
+
+    def __post_init__(self) -> None:
+        if not 0 < self.timeout <= 30:
+            raise ConfigError("voiceprint.timeout must be in (0, 30]")
+        if not 0 < self.threshold <= 1 or not 0 < self.margin <= 1:
+            raise ConfigError("voiceprint.threshold and margin must be in (0, 1]")
+
+
+@dataclass
 class RemoteAsrConfig:
     """设备复用一条识别连接，可通过固定入口发现当前实例。"""
 
@@ -335,8 +352,11 @@ class Config:
     api: ApiConfig = field(default_factory=ApiConfig)
     actions: ActionsConfig = field(default_factory=ActionsConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    voiceprint: VoiceprintConfig = field(default_factory=VoiceprintConfig)
 
     def __post_init__(self) -> None:
+        if self.voiceprint.enabled and not (self.voice.discovery_url or self.voiceprint.url):
+            raise ConfigError("voiceprint requires voice.discovery_url or voiceprint.url")
         if self.voice.discovery_url and self.asr.remote.discovery_url:
             raise ConfigError("choose either voice.discovery_url or asr.remote.discovery_url")
         if not (self.voice.discovery_url or self.asr.remote.discovery_url or self.asr.remote.url):

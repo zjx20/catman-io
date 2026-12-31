@@ -16,6 +16,8 @@ import numpy as np
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from catman_io.voice_protocol import MODEL_ID
+from catman_io.voiceprint.protocol import MODEL as SPEAKER_MODEL
+from catman_io.voiceprint.server import CampPlus, Extractor, SpeakerService
 
 from . import SpeechRecognizer, Transcript
 from .cpu import resolve_threads
@@ -50,7 +52,12 @@ def verify_model(root: Path) -> None:
 
 
 def make_app(
-    recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4, model_id: str = MODEL
+    recognizer: SpeechRecognizer,
+    token: str,
+    *,
+    max_clients: int = 4,
+    model_id: str = MODEL,
+    extractor: Extractor | None = None,
 ) -> web.Application:
     """入口负责加载、预热并指定模型标识。健康检查和每次识别都报告同一个标识。"""
     if not token or max_clients < 1:
@@ -59,7 +66,8 @@ def make_app(
         raise ValueError("invalid ASR model id")
     bearer = f"Bearer {token}".encode("ascii")
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-asr")
-    active = 0
+    speaker = SpeakerService(extractor) if extractor is not None else None
+    active = {"asr": 0, "speaker": 0}
     stopping = False
     sockets: set[web.WebSocketResponse] = set()
 
@@ -154,14 +162,18 @@ def make_app(
             if "error" in result:
                 break
 
-    async def stream(request: web.Request) -> web.WebSocketResponse:
+    async def stream(request: web.Request, service: str) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(
             compress=False, max_msg_size=CHUNK_BYTES + 1, timeout=1.0, heartbeat=HEARTBEAT_SECONDS
         )
         await ws.prepare(request)
         sockets.add(ws)
         try:
-            await exchange(ws)
+            if service == "speaker":
+                assert speaker is not None
+                await speaker.exchange(ws)
+            else:
+                await exchange(ws)
         except ConnectionError:
             pass  # 对端重新唤醒或取消，直接丢弃本次识别
         finally:
@@ -171,22 +183,25 @@ def make_app(
         return ws
 
     async def handle(request: web.Request) -> web.StreamResponse:
-        nonlocal active
         if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), bearer):
             return web.json_response({"error": "unauthorized"}, status=401)
-        if active >= max_clients:
+        service = "speaker" if request.match_info.route.name == "speaker" else "asr"
+        if active[service] >= max_clients:
             return web.json_response({"error": "busy"}, status=503)
-        active += 1
+        active[service] += 1
         try:
-            return await (post(request) if request.method == "POST" else stream(request))
+            return await (post(request) if request.method == "POST" else stream(request, service))
         except ConnectionError:
             # 客户端可能在写握手响应或读 HTTP 请求体时退出。不要把正常断连记作服务端异常。
             return web.json_response({"error": "disconnected"}, status=503)
         finally:
-            active -= 1
+            active[service] -= 1
 
     async def health(request: web.Request) -> web.Response:
-        return web.json_response({"status": "ok", "model": model_id})
+        result = {"status": "ok", "model": model_id}
+        if speaker is not None:
+            result["speaker"] = SPEAKER_MODEL
+        return web.json_response(result)
 
     app = web.Application(client_max_size=MAX_SAMPLES * 2 + 1, handler_args={"auto_decompress": False})
     app.on_shutdown.append(shutdown)
@@ -194,6 +209,9 @@ def make_app(
     app.router.add_get("/healthz", health)
     app.router.add_get("/v1/asr", handle, allow_head=False)
     app.router.add_post("/v1/asr", handle)
+    if speaker is not None:
+        app.on_cleanup.append(speaker.cleanup)
+        app.router.add_get("/v1/speaker", handle, name="speaker", allow_head=False)
     return app
 
 
@@ -211,6 +229,7 @@ def main() -> None:
         help="inference threads (default: ASR_THREADS or auto, one per available logical CPU)",
     )
     parser.add_argument("--max-clients", type=int, default=4)
+    parser.add_argument("--speaker-model", type=Path, default=os.getenv("SPEAKER_MODEL") or None)
     args = parser.parse_args()
     if args.max_clients < 1:
         parser.error("max-clients must be positive")
@@ -224,8 +243,15 @@ def main() -> None:
     log.info("SenseVoice inference threads=%d (requested=%s)", threads, args.threads)
     rec = SherpaRecognizer(args.model_dir, language="auto", threads=threads, use_itn=True)
     rec.warmup()
+    extractor = None
+    if args.speaker_model:
+        try:
+            extractor = CampPlus(args.speaker_model)
+            log.info("speaker model ready: %s", SPEAKER_MODEL)
+        except Exception as exc:
+            log.error("speaker disabled: %s", type(exc).__name__)
     web.run_app(
-        make_app(rec, token, max_clients=args.max_clients),
+        make_app(rec, token, max_clients=args.max_clients, extractor=extractor),
         host=args.host,
         port=args.port,
         access_log=None,

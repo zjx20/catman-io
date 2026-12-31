@@ -31,9 +31,16 @@ vad:                    # 端点检测：唤醒之后判断何时开口、何时
   followup_start_frames: 3
   followup_guard_ms: 400
 
-voice:                   # 可选。仅影响选择了 remote 的后端，完整示例见 config.voice.yaml
+voice:                   # 可选。用于远程 ASR、TTS 和声纹，完整示例见 config.voice.yaml
   discovery_url: ""      # 如 https://gateway.example.com/voice/endpoint，不能同时配 asr.remote.discovery_url
   token_env: CATMAN_IO_VOICE_TOKEN  # 统一发现与直连共用，支持同名 _FILE
+
+voiceprint:            # 可选。详情见 docs/voiceprint.md
+  enabled: false       # 开启后，每次真实唤醒把最近最多 1.44 秒发给 Voice 提取声纹
+  url: ""              # 无统一发现时显式指定，例如 http://127.0.0.1:8767/v1/speaker
+  timeout: 2.0         # 网络超时上限（秒），首句 ASR 或 Live 首包都不等它
+  threshold: 0.55      # 归一化模板的最低余弦相似度
+  margin: 0.08         # 前两位候选的最小分差
 
 asr:
   backend: sensevoice   # sensevoice | wenet_yue | remote | none

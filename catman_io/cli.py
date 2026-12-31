@@ -313,6 +313,8 @@ def _voice_config(args) -> Config:
         print(f"Hybrid ASR + {cfg.live.model} ({cfg.live.mode}): Google receives {trigger} and follow-ups.")
     if cfg.live_fallback_enabled:
         print(f"ASR fallback to {cfg.live.model} enabled. On outage, Google receives speech and follow-ups.")
+    if cfg.voiceprint.enabled:
+        print("Voiceprint enabled. Voice receives a short wake clip. Member templates stay on this device.")
     return cfg
 
 
@@ -607,6 +609,12 @@ def cmd_webdemo(args) -> int:
     return 0
 
 
+def cmd_member(args) -> int:
+    from catman_io.voiceprint.cli import run
+
+    return run(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     cfg_parent = argparse.ArgumentParser(add_help=False)
     cfg_parent.add_argument("-c", "--config", type=Path, help="YAML 配置")
@@ -620,6 +628,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--asr", nargs="?", const="", metavar="NAME", help="下载 ASR 模型；不给名字用配置里的默认")
     p.add_argument("--list-asr", action="store_true", help="列出可选的 ASR 模型")
     p.set_defaults(fn=cmd_setup)
+
+    p = sub.add_parser("member", help="本机成员管理和声纹录入")
+    members = p.add_subparsers(dest="sub", required=True)
+    for name, help_text in (
+        ("list", "列出成员编号和称呼"),
+        ("confirm", "核对并批准正在等待本机确认的语音请求"),
+        ("register", "登记新成员"),
+        ("record", "重新录入已有成员的声纹"),
+        ("rename", "修改称呼，保留原声纹和历史"),
+        ("delete", "删除成员、聊天历史和记忆"),
+    ):
+        q = members.add_parser(name, parents=[cfg_parent], help=help_text)
+        if name in ("record", "rename", "delete"):
+            q.add_argument("member", help="已有称呼或成员编号")
+        if name in ("register", "rename"):
+            q.add_argument("name", help="新称呼")
+        if name in ("register", "record"):
+            q.add_argument("--wav", type=Path, nargs=3, help="按平常、稍快、稍慢顺序提供三条唤醒录音")
+    p.set_defaults(fn=cmd_member)
 
     p = sub.add_parser("asr", help="对 WAV 文件做整句识别（测试识别器）")
     p.add_argument("wav", type=Path, nargs="+")
