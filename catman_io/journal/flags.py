@@ -91,6 +91,8 @@ def compute_flags(
     text = rec.get("text") or ""
     tier = rec.get("tier")
     intent = rec.get("intent")
+    # 「好」和「取消」都是正常的确认答复。改口仍可作为上一轮听错的线索。
+    answered = rec.get("confirmation") in ("confirmed", "declined")
 
     def add(f: str, **d: Any) -> None:
         if f not in flags:
@@ -103,7 +105,7 @@ def compute_flags(
             add("wake_no_speech")
         elif status == "empty" or (status in ("ok", "error") and not text and rec.get("audio_utterance")):
             add("asr_empty")
-        elif text and len(normalize(text)) <= 1:
+        elif not answered and text and len(normalize(text)) <= 1:
             add("asr_short", text=text)
     if status == "timeout":
         add("turn_timeout")
@@ -132,7 +134,14 @@ def compute_flags(
     lat = rec.get("lat_first_audio_ms")
     if tier in ("rule", "llm", "live") and lat is not None and lat > slow_threshold_ms:
         add("slow", first_audio_ms=lat)
-    if prev and kind == "voice" and text and prev.get("turn_kind", "voice") == "voice" and prev.get("text"):
+    if (
+        not answered
+        and prev
+        and kind == "voice"
+        and text
+        and prev.get("turn_kind", "voice") == "voice"
+        and prev.get("text")
+    ):
         gap = (rec.get("at") or 0) - (prev.get("at") or 0)
         if 0 <= gap <= RETRY_WINDOW_SECONDS:
             n = normalize(text)

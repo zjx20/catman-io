@@ -144,6 +144,7 @@ class LiveMemory:
             or info.get("error")
             or info.get("ok") is False
             or info.get("action_ok") is False
+            or info.get("confirmation") in ("declined", "invalid")
             or intent in ("history.search", "unclear")
         ):
             return
@@ -156,7 +157,7 @@ class LiveMemory:
             row["kind"] = intent
         elif intent == "memory.update":
             row["kind"] = "memory"
-        elif info.get("action") or info.get("ask"):
+        elif info.get("action") or info.get("ask") or info.get("confirmation"):
             row["kind"] = "command"
         try:
             data = _line(row)
@@ -305,7 +306,7 @@ class LiveMemory:
             {**_metadata(row), **{key: _snippet(row[key], variants) for key in fields}} for _, row in best
         ]
 
-    def _notes(self, now: dt.datetime) -> list[dict]:
+    def _notes(self, now: dt.datetime, *, prune: bool = True) -> list[dict]:
         """持锁读写。拒绝覆盖损坏或异常膨胀的笔记文件，防止一次写入丢失长期记忆。"""
         try:
             with self.notes_path.open("rb") as f:
@@ -343,7 +344,7 @@ class LiveMemory:
                     continue
                 expiry = stamp.isoformat(timespec="seconds")
             notes.append({"id": note["id"], "content": note["content"], "expires_at": expiry})
-        if expired:
+        if expired and prune:
             _replace(self.notes_path, b"".join(map(_line, notes)))
         return notes
 
@@ -367,8 +368,10 @@ class LiveMemory:
         content: str | None = None,
         explicit: bool = False,
         cancelled: threading.Event | None = None,
+        preview: bool = False,
+        expected: dict | None = None,
     ) -> dict:
-        """同一 ID 原地修订或续期。自动整理仅限短期，不能降级、挤掉或删除长期记忆。"""
+        """预检仅返回本地快照（{} 表示新增）。确认时在同一把锁内核对目标并写入。"""
         if not self.config.enabled or op not in ("save", "forget"):
             raise MemoryRequestError("Invalid memory operation.")
         if note_id is not None and (not isinstance(note_id, str) or not note_id):
@@ -383,12 +386,14 @@ class LiveMemory:
                 raise MemoryRequestError("Use a short, nonempty memory.")
             content = " ".join(content.split())
         with _LOCK:
-            notes = self._notes(now)
+            notes = self._notes(now, prune=not preview)
             if note_id is None:
                 note_id = next((n["id"] for n in notes if n["content"] == content), None)
             old = next((n for n in notes if n["id"] == note_id), None)
             if note_id and old is None:
                 raise MemoryRequestError("Unknown or expired memory ID.")
+            if expected is not None and expected != (old or {}):
+                raise MemoryRequestError("Memory changed while waiting for confirmation.")
             if old:
                 if old["expires_at"] is None and not explicit:
                     raise MemoryRequestError("An explicit request is required to change long memory.")
@@ -414,6 +419,8 @@ class LiveMemory:
                     notes = [n for n in notes if n["expires_at"] is None] + kept
             if cancelled is not None and cancelled.is_set():
                 raise MemoryRequestError("Memory update cancelled.")
+            if preview:
+                return old or {}
             _replace(self.notes_path, b"".join(map(_line, notes)))
             return result
 

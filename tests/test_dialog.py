@@ -235,3 +235,13 @@ def test_live_guard_and_manual_interrupt():
     assert not clk.frames(d, [0.99] * 25)
     assert d.state == State.THINKING
     assert kinds(clk.frame(d, wake=True))[-1] == "StartTurn"
+
+
+def test_stop_while_waiting_for_confirmation_ends_followup():
+    d, clk = make(followup_seconds=0.0)
+    turn = clk.frame(d, wake=True)[1].turn
+    clk.frames(d, [0.9] * 4 + [0.0] * 3)
+    d.on_event(clk.t, ReplyDone(turn.id, followup=True))
+    assert d.state == State.FOLLOWUP
+    d.stop(clk.t)
+    assert d.state == State.IDLE and not clk.frames(d, [0.95] * 3)

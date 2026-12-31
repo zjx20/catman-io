@@ -10,7 +10,8 @@ import unicodedata
 
 import zhconv
 
-_PUNCT = re.compile(r"[^\w%]|_")
+# 数字中间的小数点属于参数，去掉会把「1.5 分鐘」变成「15 分鐘」。
+_PUNCT = re.compile(r"[^\w%.]|_|(?<!\d)\.|\.(?!\d)")
 _TAG = re.compile(r"<\|[^|]*\|>")
 _WAKE = re.compile(r"^(?:小貓人|貓人)+")
 VARIANTS: tuple[tuple[re.Pattern[str], str], ...] = (

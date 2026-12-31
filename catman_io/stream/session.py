@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from catman_io.actions.confirmation import DECLINED, NOT_CONFIRMED, PendingAction
 from catman_io.audio.frames import FRAME_SAMPLES
 from catman_io.dialog import Turn
 from catman_io.intent.normalize import normalize
@@ -45,6 +46,8 @@ def history_seed(history: Reversible[dict], max_chars: int) -> str:
     remaining = max_chars - len(prefix) - 2
     records: list[str] = []
     for item in reversed(history):
+        if item.get("confirmation") in ("pending", "declined", "invalid"):
+            continue
         line = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
         if len(line) > remaining:
             break
@@ -65,6 +68,7 @@ class LiveSession:
         self.failed = ""
         self.practice = False
         self.pending: PendingSlot | None = None
+        self.confirmation: PendingAction | None = None
         self.reconnect = False
         self.model_speaking = False
         self.can_resume = False
@@ -77,6 +81,7 @@ class LiveSession:
     async def close(self, *, abort: bool = False, reset: bool = True) -> None:
         self.turns = 0
         self.pending = None
+        self.confirmation = None
         if reset or not self.config.history_turns:
             self.history.clear()
         if reset:
@@ -120,6 +125,7 @@ class LiveSession:
         """待机时只收尾和处理 WebSocket 心跳。迟来的工具请求绝不能在下一次唤醒时执行。"""
         self.practice = False
         self.pending = None
+        self.confirmation = None
         try:
             while self.socket.connected:
                 event = await self.socket.receive()
@@ -147,6 +153,7 @@ class LiveSession:
         self.rules = store.current
         if not self.socket.connected:
             self.pending = None
+            self.confirmation = None
             start = time.monotonic()
             try:
                 seed = (
@@ -227,6 +234,9 @@ class LiveSession:
         last = self.history[-1] if self.history else {}
         # 免唤醒窗口由 Dialog 控制。只消耗一次，不从重连携带的历史中恢复。
         pending, self.pending = self.pending, None
+        confirmation, self.confirmation = self.confirmation, None
+        if confirmation and not confirmation.valid(turn, self.rules, self.responder.ctx):
+            confirmation = None
         if pending and (
             not turn.followup or turn.barge_in or turn.gen != pending.gen + 1 or pending.cancelled.is_set()
         ):
@@ -239,6 +249,7 @@ class LiveSession:
             expecting_duration=turn.followup and last.get("ask") == "duration",
             expecting_percent=turn.followup and last.get("ask") == "percent",
             pending=pending,
+            confirmation=confirmation,
             memory=self.memory,
             has_background=self.has_background,
         )
@@ -264,6 +275,9 @@ class LiveSession:
                 spoken.append(text)
                 caption("model", "".join(spoken))
                 queue.put_nowait(text)
+
+        def confirmation_reply() -> bool | None:
+            return tools.confirmation.decision(info.get("asr_text", "")) if tools.confirmation else None
 
         async def reassure() -> None:
             # 文字已经到了，Edge 也可能还在合成。正文已经开始播放就不要再插入安抚语。
@@ -312,7 +326,7 @@ class LiveSession:
                         info["asr_text"] = info.get("asr_text", "") + text
                         caption("user", info["asr_text"])
                         info["t_asr_done"] = clock()
-                    elif source == "model" and not local:
+                    elif source == "model" and not local and confirmation_reply() is None:
                         info.setdefault("t_brain_first", clock())
                         buf += text
                         if not spoken and (prompt := tools.local_prompt(buf)):
@@ -341,7 +355,9 @@ class LiveSession:
                     if result.local:
                         local = True
                         buf = ""
-                        if not spoken and (result.result.get("ask") or not result.result["ok"]):
+                        if not spoken and (
+                            result.result.get("ask") or tools.proposal or not result.result["ok"]
+                        ):
                             say("".join(tools.completed))
                         if result.say:
                             # 模型有时先发半句转写，再把完整回复放进 speak。
@@ -377,6 +393,12 @@ class LiveSession:
                     self.can_resume = True
                     break
             if not local:
+                if (accepted := confirmation_reply()) is not None:
+                    # 模型可能只口头声称操作完成。没有通过工具校验时绝不执行或播报成功。
+                    local = True
+                    buf = ""
+                    info.update(intent="confirmation", confirmation="invalid" if accepted else "declined")
+                    say(NOT_CONFIRMED if accepted else DECLINED)
                 say(buf)
                 if not spoken and tools.completed:
                     say("".join(tools.completed))
@@ -413,10 +435,14 @@ class LiveSession:
                 info["ask"] = "duration"
         if info.get("ask"):
             record["ask"] = info["ask"]
+        if info.get("confirmation"):
+            record["confirmation"] = info["confirmation"]
         if not self.practice and not turn.cancelled.is_set():
             self.pending = tools.question
+            if not self.reconnect and not info.get("live_tts_failed") and not info.get("error"):
+                self.confirmation = tools.proposal
         self.history.append(record)
-        if spoken and info.get("intent") not in ("stop", "repeat"):
+        if spoken and info.get("intent") not in ("stop", "repeat", "confirmation") and not tools.proposal:
             self.responder.ctx.state["last_reply"] = "".join(spoken)
         return Response(ok=info.get("action_ok", True), followup=tools.followup or not local)
 

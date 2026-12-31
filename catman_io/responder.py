@@ -10,12 +10,18 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
 from catman_io.actions import ActionContext, ActionRegistry
+from catman_io.actions.confirmation import (
+    DECLINED,
+    NO_REQUEST,
+    NOT_CONFIRMED,
+    PendingAction,
+    confirmation_prompt,
+)
 from catman_io.asr import Transcript
 from catman_io.brain import Brain
 from catman_io.brain.catman import CatmanClient, CatmanError
@@ -25,6 +31,7 @@ from catman_io.intent import Intent
 from catman_io.intent.llm import CHAT, DELEGATE
 from catman_io.intent.normalize import normalize
 from catman_io.intent.router import IntentRouter
+from catman_io.intent.slots import single_answer
 from catman_io.journal import Journal
 from catman_io.pipeline import LiveHandoff, Response
 from catman_io.tts import SENTENCE_END
@@ -61,6 +68,7 @@ class IntentResponder:
         self.catman = catman
         self.journal = journal
         self.clock = clock
+        self.confirmation: PendingAction | None = None
         router.on_shadow = self._on_shadow
 
     # ---- Responder 接口 ----
@@ -70,6 +78,7 @@ class IntentResponder:
     ) -> Response | LiveHandoff:
         info = turn.info
         hybrid = self.cfg.hybrid_enabled
+        proposal, self.confirmation = self.confirmation, None
         if hybrid and self.cfg.live.mode == "tutor":
             return LiveHandoff("tutor")
         restricted = (
@@ -79,6 +88,16 @@ class IntentResponder:
         )
         pending = self.ctx.state.pop("pending", None)  # 只给一次机会：答非所问就作废
         allow_fill = not restricted or (turn.followup and transcript.language == "zh")
+        if proposal is not None:
+            self.router.store.reload_if_changed()
+            answer = self._answer_confirmation(turn, transcript, speak, proposal, allow_fill)
+            if answer is not None:
+                return answer
+        elif normalize(transcript.text, strip_wake=False) in ("確認", "確定"):
+            info.update(
+                confirmation="invalid", tier="rule", intent="confirmation", t_intent_done=self.clock()
+            )
+            return self._finish(turn, speak, NO_REQUEST, "rule", remember=False)
         if pending is not None and allow_fill and self.clock() <= pending["expires"]:
             filled = self._fill_pending(pending, transcript.text, single=restricted)
             if filled is not None:
@@ -146,11 +165,10 @@ class IntentResponder:
             if reply and self.cfg.intent.llm.answer_chat:
                 return self._finish(turn, speak, reply, "llm")
             return self._chat(turn, transcript.text, speak)
-        if intent.name == DELEGATE:
-            return self._delegate(turn, intent, speak)
         return self._act(turn, intent, speak)
 
     def deliver(self, turn: Turn, speak: Callable[[str], bool]) -> Response:
+        self.confirmation = None
         payload = turn.payload
         say = (
             getattr(payload, "say", None)
@@ -162,14 +180,98 @@ class IntentResponder:
         return self._finish(turn, speak, str(say), "timer", followup=True)
 
     def cancel(self) -> None:
+        self.confirmation = None
         if self.brain is not None:
             self.brain.cancel()
 
     # ---- 各条路 ----
 
-    def _act(self, turn: Turn, intent: Intent, speak: Callable[[str], bool]) -> Response:
-        spec = self.router.rules.intents.get(intent.name)
+    def _answer_confirmation(
+        self,
+        turn: Turn,
+        transcript: Transcript,
+        speak: Callable[[str], bool],
+        proposal: PendingAction,
+        allow_fill: bool,
+    ) -> Response | None:
+        answer = proposal.decision(transcript.text)
+        valid = proposal.valid(turn, self.router.rules, self.ctx)
+        if answer is None:
+            # 换话题走普通路由。只答新时长或百分比时，再读一遍新值等确认。
+            if not valid or not allow_fill:
+                return None
+            intent = proposal.correction(transcript.text)
+            if intent is None:
+                if transcript.language == "yue" and (hit := self.router.rules.match(transcript.text)):
+                    if hit.name == "repeat":
+                        turn.info.update(intent="repeat", tier="followup", t_intent_done=self.clock())
+                        return self._ask_confirmation(turn, speak, proposal.intent, proposal.prompt)
+                return None
+        else:
+            if turn.cancelled.is_set():
+                return Response()
+            # 实测 SenseVoice 会把「確認」这两个字标为 en。仅对明确的中文确认词放宽语种，
+            # 「好」「係」等更短的答句仍要有中粤语判定。拒绝操作不依赖语种。
+            explicit = normalize(transcript.text, strip_wake=False) in (
+                "確認",
+                "我確認",
+                "確定",
+                "確認開始",
+                "確認取消",
+            )
+            if not valid or (answer and transcript.language not in ("zh", "yue") and not explicit):
+                turn.info.update(confirmation="invalid", tier="followup", intent="confirmation")
+                return self._finish(turn, speak, NOT_CONFIRMED, "rule", remember=False)
+            intent = proposal.intent
         info = turn.info
+        info.update(
+            tier="followup",
+            intent=intent.name,
+            slots=intent.slots,
+            text_normalized=normalize(transcript.text),
+            t_intent_done=self.clock(),
+        )
+        if answer is False:
+            info["confirmation"] = "declined"
+            return self._finish(turn, speak, DECLINED, "followup", remember=False)
+        if answer is True:
+            info["confirmation"] = "confirmed"
+        return self._act(turn, intent, speak, approved=proposal if answer is True else None)
+
+    def _ask_confirmation(
+        self, turn: Turn, speak: Callable[[str], bool], intent: Intent, prompt: str
+    ) -> Response:
+        proposal = PendingAction.bind(turn, intent, prompt, self.router.rules, self.ctx)
+        if proposal is None:
+            turn.info["confirmation"] = "invalid"
+            return self._finish(turn, speak, NOT_CONFIRMED, "rule", remember=False)
+        turn.info.update(confirmation="pending", reply_source="rule")
+        spoken = speak(prompt)
+        if spoken is False or turn.cancelled.is_set() or turn.info.get("tts_failed"):
+            turn.info["confirmation"] = "invalid"
+            return Response(ok=False, error="confirmation prompt not delivered")
+        self.confirmation = proposal
+        return Response(followup=True)
+
+    def _act(
+        self,
+        turn: Turn,
+        intent: Intent,
+        speak: Callable[[str], bool],
+        *,
+        approved: PendingAction | None = None,
+    ) -> Response:
+        rules = approved.rules if approved else self.router.rules
+        info = turn.info
+        if turn.cancelled.is_set():
+            return Response()
+        if not approved and (intent.name != DELEGATE or self.catman is not None):
+            prompt = confirmation_prompt(intent, rules, self.ctx)
+            if prompt:
+                return self._ask_confirmation(turn, speak, intent, prompt)
+        if intent.name == DELEGATE:
+            return self._delegate(turn, intent, speak)
+        spec = rules.intents.get(intent.name)
         info["action"] = (
             spec.action
             if spec and isinstance(spec.action, str)
@@ -210,9 +312,9 @@ class IntentResponder:
         if single:
             # 普通话仅接受整个回答就是被问的结构化参数，避免在新命令中截取数字。
             st = rules.types.get(spec.slot_type(asked))
-            if st is None or st.freeform or not re.fullmatch(st.answer or st.pattern, t):
+            if st is None:
                 return None
-            value = st.parse(t)
+            value = single_answer(st, text)
             if value is None:
                 return None
             found = {asked: value}

@@ -84,12 +84,20 @@ def make(tmp_path, *, llm=None, brain=None, catman=None, answer_chat=False):
     return r, ctx
 
 
-def run(responder, text, transcript_text=None):
+def run(responder, text, transcript_text=None, *, gen=1, followup=False):
     from catman_io.asr import Transcript
 
-    turn = Turn(id="t1", gen=1)
+    turn = Turn(id=f"t{gen}", gen=gen, followup=followup)
     spoken = []
     resp = responder.respond(turn, Transcript(transcript_text or text), lambda s: spoken.append(s) or True)
+    return turn, spoken, resp
+
+
+def approve(responder):
+    proposal = responder.confirmation
+    assert proposal
+    turn, spoken, resp = run(responder, "確認", gen=proposal.gen + 1, followup=True)
+    assert turn.info["confirmation"] == "confirmed" and responder.confirmation is None
     return turn, spoken, resp
 
 
@@ -109,6 +117,8 @@ def test_rule_hit_runs_action(tmp_path):
     )
     assert turn.info["t_intent_done"] == 50.0 and turn.info["t_action_done"] == 50.0
     turn, spoken, resp = run(r, "計時三秒")
+    assert resp.followup and spoken == ["要幫你計三秒，確認開始嗎？"] and not ctx.timers.pending()
+    turn, spoken, resp = approve(r)
     assert spoken == ["好，三秒後叫你。"] and ctx.timers.pending()[0].seconds == 3
     turn, spoken, resp = run(r, "再講一次")
     assert spoken == ["好，三秒後叫你。"]
@@ -117,16 +127,18 @@ def test_rule_hit_runs_action(tmp_path):
 
 
 def test_asked_slot_is_filled_by_the_next_utterance(tmp_path):
-    """计时没说时长：动作追问 → 下一句「三十分鐘」直接填进去执行；答非所问就作废；追问会过期。"""
+    """追问时长，补齐后仍需确认。答非所问或过期则丢弃追问。"""
     r, ctx = make(tmp_path)
     turn, spoken, resp = run(r, "幫我校個鬧鐘")
     assert spoken == ["要計幾耐呀？"] and resp.followup and turn.info["ask"] == "duration"
     assert ctx.state["pending"]["intent"] == "timer.set" and ctx.state["pending"]["slot"] == "duration"
 
     turn, spoken, resp = run(r, "三十分钟")  # 识别器给的是简体，归一化后再解析
-    assert spoken == ["好，半個鐘後叫你。"] and resp.ok and not resp.followup  # 1800 s 念成半個鐘
+    assert spoken == ["要幫你計半個鐘，確認開始嗎？"] and resp.followup and not ctx.timers.pending()
     assert turn.info["intent"] == "timer.set" and turn.info["tier"] == "followup"
     assert turn.info["slots"] == {"duration": 1800} and turn.info["route_flags"] == ["slot_filled"]
+    _, spoken, resp = approve(r)
+    assert spoken == ["好，半個鐘後叫你。"] and resp.ok and not resp.followup
     assert ctx.timers.pending()[0].seconds == 1800 and "pending" not in ctx.state
 
     # 答非所问：走正常路由，追问作废
@@ -166,6 +178,8 @@ def test_question_survives_site_say_template_and_slot_is_filled(tmp_path):
     turn, spoken, resp = run(r, "set個timer")
     assert spoken == ["幾耐呀？"] and resp.followup and turn.info["ask"] == "duration"
     turn, spoken, resp = run(r, "三十秒")
+    assert resp.followup and "收到" not in spoken[0] and not ctx.timers.pending()
+    turn, spoken, resp = approve(r)
     assert spoken == ["收到，30秒"] and turn.info["tier"] == "followup"
     assert ctx.timers.pending()[0].seconds == 30
 
@@ -175,10 +189,14 @@ def test_llm_intent_without_percent_asks_and_fills(tmp_path):
     turn, spoken, resp = run(r, "聲音調一調")
     assert spoken == ["調到幾多呀？"] and resp.followup and ctx.state["pending"]["slot"] == "percent"
     turn, spoken, resp = run(r, "三成")
+    assert "百分之三十" in spoken[0] and ctx.speaker.volume == 0.8
+    turn, spoken, resp = approve(r)
     assert spoken == ["音量30%。"] and turn.info["tier"] == "followup"
     assert turn.info["slots"] == {"percent": 30}
     run(r, "聲音調一調")
     turn, spoken, resp = run(r, "五十")  # 被问「幾多」可以只答数字
+    assert resp.followup and ctx.speaker.volume == 0.3
+    turn, spoken, resp = approve(r)
     assert spoken == ["音量50%。"] and turn.info["slots"] == {"percent": 50}
 
 
@@ -216,6 +234,8 @@ def test_chained_questions_until_all_required_slots_are_filled(tmp_path):
     assert ctx.state["pending"]["slot"] == "time" and ctx.state["pending"]["slots"] == {"date": tomorrow}
     assert posted == []
     turn, spoken, resp = run(r, "七點半")
+    assert not posted and resp.followup and "7點30分" in spoken[0]
+    turn, spoken, resp = approve(r)
     assert spoken == [f"好，{tomorrow}7點叫你"] and resp.ok and not resp.followup
     assert "pending" not in ctx.state and posted == [f'{{"date": "{tomorrow}", "hour": "7"}}'.encode()]
 
@@ -225,6 +245,8 @@ def test_one_answer_can_fill_several_slots(tmp_path):
     r, ctx, posted = make_alarm(tmp_path)
     run(r, "叫醒我")
     turn, spoken, resp = run(r, "聽日朝早七點半")
+    assert not posted and resp.followup
+    turn, spoken, resp = approve(r)
     assert spoken[0].startswith("好，") and not resp.followup and "pending" not in ctx.state
     assert turn.info["slots"]["time"] == {"hour": 7, "minute": 30, "period": "am"} and len(posted) == 1
 
@@ -268,9 +290,10 @@ def test_action_may_ask_for_an_optional_slot_itself(tmp_path):
 def test_llm_intent_and_candidate_case(tmp_path):
     r, ctx = make(tmp_path, llm=FakeLLM(Intent("volume.set", {"percent": 30}, 0.8, "llm", None, "raw")))
     turn, spoken, resp = run(r, "聲音調去三成")
-    assert spoken == ["音量30%。"] and turn.info["tier"] == "llm"
+    assert "百分之三十" in spoken[0] and turn.info["tier"] == "llm" and ctx.speaker.volume == 0.8
     assert turn.info["candidate_case"]["intent"] == "volume.set" and turn.info["llm_raw"] == "raw"
     assert "rules_miss_llm_hit" in turn.info["route_flags"]
+    assert approve(r)[1] == ["音量30%。"] and ctx.speaker.volume == 0.3
 
 
 def test_chat_streams_sentences_to_brain(tmp_path):
@@ -311,6 +334,8 @@ def test_delegate_posts_to_catman(tmp_path):
     catman = FakeCatman()
     r, ctx = make(tmp_path, llm=llm, catman=catman)
     turn, spoken, resp = run(r, "幫我睇下路由器")
+    assert resp.followup and "睇下路由器" in spoken[0] and not catman.posted
+    turn, spoken, resp = approve(r)
     assert (
         catman.posted == ["睇下路由器"] and spoken == [DELEGATED_PHRASE] and turn.info["action"] == "delegate"
     )
@@ -319,6 +344,7 @@ def test_delegate_posts_to_catman(tmp_path):
     assert spoken == [NO_CATMAN_PHRASE] and not resp.ok
     r, ctx = make(tmp_path, llm=llm, catman=FakeCatman(fail=True))
     turn, spoken, resp = run(r, "幫我睇下路由器")
+    turn, spoken, resp = approve(r)
     assert spoken == [NO_CATMAN_PHRASE] and "down" in resp.error
 
 
@@ -382,6 +408,7 @@ def test_remote_mandarin_only_fills_the_asked_parameter(tmp_path, text, followup
     run(r, "幫我校個鬧鐘")
     turn = Turn(id="t", gen=2, followup=followup)
     r.respond(turn, Transcript(text, language="zh"), lambda s: True)
-    assert bool(ctx.timers.pending()) == allowed and "pending" not in ctx.state
+    assert not ctx.timers.pending() and "pending" not in ctx.state and bool(r.confirmation) == allowed
     if allowed:
+        approve(r)
         assert ctx.timers.pending()[0].seconds == 300 and turn.info["tier"] == "followup"

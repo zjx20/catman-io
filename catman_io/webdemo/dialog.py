@@ -181,6 +181,8 @@ class DialogSession:
                 "wake_score": None if turn.wake_score is None else round(float(turn.wake_score), 3),
                 "text": info.get("asr_text", ""),
                 "intent": info.get("intent"),
+                "confirmation": info.get("confirmation"),
+                "action_ok": info.get("action_ok"),
                 "language": info.get("asr_lang"),
                 "tools": info.get("live_tools"),
                 "blocked": info.get("live_blocked"),

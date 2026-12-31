@@ -77,6 +77,9 @@ intents:
   `builtin.volume_down`、`builtin.volume_set`、`builtin.mute`、`builtin.stop`、`builtin.repeat`、`builtin.help`、
   `builtin.weather`。
 - `say` 是动作成功后要念的话，会替换动作自己的回复；可用 `{槽位}`、`{槽位|默认}`、`{r.响应字段}`。
+- 设置和取消计时、指定音量、委派以及写入型 HTTP 操作在参数齐全后先确认。
+  会改变状态的 GET / HEAD 接口请在 `action` 内加 `confirm: true`。确认提示会读出意图描述和槽位值，
+  所以请用简短明确的操作描述，把密钥放在请求模板引用的环境变量里。日志中 `confirmation: pending` 代表尚未执行。
 - 必填槽位缺了先追问（念 `ask` 里的话，不执行动作也不套 `say`），缺几个问几轮，按 `slots` 的声明顺序；
   用户的答话里顺带说了别的缺的槽位也一起收下（「邊日呀？」→「聽日七點半」）；答非所问一次就作废，重新来过。
   所以 patterns 可以写一条不带槽位的（「set個timer」），让用户少说也能进这个意图。

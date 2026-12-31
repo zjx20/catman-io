@@ -51,6 +51,15 @@ def flags_of(rec, prev=None):
     return compute_flags(rec, prev)
 
 
+def test_confirmation_is_not_short_asr_or_a_retry():
+    prev = {"turn_id": "t1", "at": 999.0, "text": "幫我計五分鐘", "confirmation": "pending"}
+    for text, state in (("好", "confirmed"), ("取消", "declined")):
+        rec = {"status": "ok", "text": text, "confirmation": state}
+        assert flags_of(rec, prev) == ([], {}, [])
+    rec = {"status": "ok", "text": "唔係，改做三分鐘", "confirmation": "pending"}
+    assert flags_of(rec, prev)[2] == ["user_negation"]
+
+
 def test_compute_flags_scenarios():
     assert flags_of({"status": "no_speech"})[0] == ["wake_no_speech"]
     assert flags_of({"status": "empty"})[0] == ["asr_empty"]

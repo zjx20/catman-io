@@ -214,7 +214,7 @@ class Dialog:
     def stop(self, now: float) -> list[Command]:
         """外部停止按钮取消整个未完成回合，防止合成中的后半句又开始播放。"""
         if self.turn is None:
-            return []
+            return self._enter_idle(now) if self.state == State.FOLLOWUP else []
         turn = self.turn
         turn.t_interrupted = now
         return [Cancel(turn), self._end_turn(turn, "cancelled"), *self._enter_idle(now)]

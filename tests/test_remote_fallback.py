@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import datetime as dt
 import socket as net
 import threading
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from catman_io.stream.gemini import LiveBusy
 from catman_io.stream.session import UNAVAILABLE
 from catman_io.tts.earcons import unavailable_audio
 from catman_io.tts.speaker import ListOutput, Speaker
+from catman_io.voice import RemoteUnavailable
 from tests.test_asr_server import TOKEN, Model
 from tests.test_live import IDLE, FakeSocket, call, speech, transcript
 from tests.test_pipeline import FakeTTS
@@ -92,10 +94,19 @@ def finish(pipe, *, speaking=True):
     until(lambda: pipe.turns_done == expected)
 
 
+def approve_live_timer(pipe, socket):
+    assert not pipe.responder.ctx.timers.pending()
+    socket.events.extend([*transcript("確認"), call("confirm_action", accept=True)])
+    answer = utterance(pipe, 44)
+    finish(pipe)
+    assert answer.info["live_fallback"] == "followup" and answer.info["confirmation"] == "confirmed"
+    return answer
+
+
 def test_hybrid_local_rule_and_mandarin_slot_answer_skip_all_llms(socket):
     model = Model()
     model.transcribe = Mock(
-        side_effect=[Transcript("set個timer", language="yue"), Transcript("三分钟", language="zh")]
+        side_effect=[Transcript("set個timer"), Transcript("三分钟", language="zh"), Transcript("確認")]
     )
     with service(make_app(model, TOKEN)) as cfg:
         cfg.asr.remote.live_on_miss = True
@@ -107,10 +118,85 @@ def test_hybrid_local_rule_and_mandarin_slot_answer_skip_all_llms(socket):
             assert first.info["ask"] == "duration" and first.info["tier"] == "rule"
             second = utterance(pipe, 22)
             finish(pipe)
-            assert second.info["tier"] == "followup" and second.info["action_ok"]
+            assert second.info["tier"] == "followup" and second.info["confirmation"] == "pending"
+            assert not pipe.responder.ctx.timers.pending()
+            third = utterance(pipe, 33)
+            finish(pipe)
+            assert third.info["action_ok"] and third.info["confirmation"] == "confirmed"
             assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [180]
-            assert model.transcribe.call_count == 2 and pipe.dialog.state == State.IDLE
+            assert model.transcribe.call_count == 3 and pipe.dialog.state == State.IDLE
             socket.factory.assert_not_called()
+
+
+def test_hybrid_clock_reads_device_time_without_live(socket):
+    model = Model()
+    model.transcribe = Mock(return_value=Transcript("请问依家几多点钟啊？", language="yue"))
+    with service(make_app(model, TOKEN)) as cfg:
+        cfg.asr.remote.live_on_miss = True
+        with pipeline(cfg) as pipe:
+            pipe.responder.ctx.now = lambda: dt.datetime(2026, 9, 10, 14, 5)
+            turn = utterance(pipe)
+            finish(pipe)
+            assert turn.info["tier"] == "rule" and turn.info["intent"] == "time.now"
+            assert turn.info["action"] == "builtin.time" and "live_fallback" not in turn.info
+            assert pipe.tts.texts == ["而家下晝兩點零五分。"]
+            socket.factory.assert_not_called()
+
+
+def test_asr_outage_during_confirmation_cannot_authorize_via_live(socket, monkeypatch):
+    model = Model()
+    model.transcribe = Mock(return_value=Transcript("幫我計五分鐘"))
+    with service(make_app(model, TOKEN)) as cfg, pipeline(cfg) as pipe:
+        utterance(pipe)
+        finish(pipe)
+        assert pipe.responder.confirmation is not None
+        stream = Mock()
+        stream.result.side_effect = RemoteUnavailable("ASR unavailable")
+        stream.stats.return_value = {}
+        monkeypatch.setattr(pipe.remote, "seal", lambda pcm: stream)
+        socket.events.extend([*transcript("確認"), call("confirm_action", accept=True)])
+        t = utterance(pipe, 22)
+        finish(pipe)
+        assert t.info["live_fallback"] == "asr_unavailable" and t.info["confirmation"] == "invalid"
+        assert not pipe.responder.confirmation and not pipe.responder.ctx.timers.pending()
+
+
+@pytest.mark.parametrize("case", ["mute", "empty_audio", "write_failed", "timeout"])
+def test_no_confirmation_window_if_playback_failed(socket, monkeypatch, case):
+    model = Model()
+    model.transcribe = Mock(return_value=Transcript("幫我計五分鐘"))
+    with service(make_app(model, TOKEN)) as cfg, pipeline(cfg) as pipe:
+        if case == "mute":
+            pipe.speaker.volume = 0
+        elif case == "empty_audio":
+            pipe.tts.synthesize = lambda _: np.zeros(0, dtype=np.int16)
+        elif case == "write_failed":
+            monkeypatch.setattr(pipe.speaker.output, "write", Mock(side_effect=OSError("device closed")))
+        elif case == "timeout":
+            monkeypatch.setattr(pipe.speaker, "wait", lambda timeout: False)
+        t = utterance(pipe)
+        finish(pipe)
+        assert t.status == "error" and t.info["confirmation"] == "invalid"
+        assert pipe.dialog.state == State.IDLE and not pipe.responder.confirmation
+        assert not pipe.responder.ctx.timers.pending()
+        socket.factory.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["timeout", "stop"])
+def test_expired_confirmation_window_forgets_local_proposal(socket, reason):
+    model = Model()
+    model.transcribe = Mock(return_value=Transcript("幫我計五分鐘"))
+    with service(make_app(model, TOKEN)) as cfg, pipeline(cfg) as pipe:
+        utterance(pipe)
+        finish(pipe)
+        assert pipe.dialog.state == State.FOLLOWUP and pipe.responder.confirmation
+        if reason == "stop":
+            pipe.stop_speaking()
+        else:
+            pipe.dialog.t_state -= cfg.dialog.followup_question_seconds + 1
+        frames(pipe, 0)
+        assert pipe.dialog.state == State.IDLE and not pipe.responder.confirmation
+        assert not pipe.responder.ctx.timers.pending()
 
 
 def test_hybrid_waits_for_final_asr_then_streams_followup_and_resets_on_wake(socket):
@@ -154,8 +240,9 @@ def test_hybrid_waits_for_final_asr_then_streams_followup_and_resets_on_wake(soc
             frames(pipe, 0, 8)
             finish(pipe)
             assert second.info["live_fallback"] == "followup" and "remote_asr" not in second.info
-            assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [180]
             assert b"".join(socket.inputs) == first.audio.tobytes() + second.audio.tobytes()
+            approve_live_timer(pipe, socket)
+            assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [180]
             assert len(socket.created) == 1 and model.transcribe.call_count == 1
             wake(pipe)
             third = utterance(pipe, 33)
@@ -196,8 +283,9 @@ def test_hybrid_unmatched_command_can_call_tool_once(socket):
             turn = utterance(pipe)
             finish(pipe)
             assert turn.info["live_fallback"] == "rule_miss" and turn.info["intent"] == "timer.set"
+            approve_live_timer(pipe, socket)
             assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [300]
-            assert pipe.tts.texts == ["好，五分鐘後叫你。"]
+            assert pipe.tts.texts == ["要幫你計五分鐘，確認開始嗎？", "好，五分鐘後叫你。"]
 
 
 def test_hybrid_reuses_cached_coaching_without_calling_edge_again(socket, tmp_path):
@@ -328,7 +416,11 @@ def test_hybrid_does_not_handoff_empty_auth_disabled_outage_or_failed_action(sce
             turn = utterance(pipe)
             if scenario == "failed_action":
                 finish(pipe)
-                assert not turn.info["action_ok"] and pipe.tts.texts == ["做唔到。"]
+                pipe.responder.registry.run.assert_not_called()
+                model.transcribe.return_value = Transcript("確認")
+                turn = utterance(pipe, 22)
+                finish(pipe)
+                assert not turn.info["action_ok"] and pipe.tts.texts[-1] == "做唔到。"
                 pipe.responder.registry.run.assert_called_once()
             else:
                 expected = TranscriptEmpty if scenario == "empty" else TurnFailed
@@ -366,8 +458,9 @@ def test_drop_during_preview_waits_for_final_audio_and_runs_one_action(socket):
             "input.audio.activity_end",
             "function_result",
         ]
+        approve_live_timer(pipe, socket)
         assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [300]
-        assert pipe.tts.texts == ["好，五分鐘後叫你。"]
+        assert pipe.tts.texts == ["要幫你計五分鐘，確認開始嗎？", "好，五分鐘後叫你。"]
         row = build_record(turn, turn.status)
         assert row["asr_backend"] == cfg.live.model and row["tier"] == "live"
         assert row["asr_raw"] == "幫我計五分鐘" and "error" not in row
@@ -436,6 +529,7 @@ def test_timeout_discards_late_remote_result(socket):
                 model.release.set()
                 assert turn.status == "ok" and "timeout" in turn.info["remote_asr"]["error"].lower()
                 assert len(socket.created) == 1 and pipe.last_text == "幫我計五分鐘"
+                approve_live_timer(pipe, socket)
                 assert len(pipe.responder.ctx.timers.pending()) == 1
                 assert pipe.events.empty()
         finally:
@@ -470,9 +564,10 @@ def test_live_followup_uses_same_session_and_new_wake_recovers_asr(socket):
         second = utterance(pipe, 22)
         finish(pipe)
         assert second.info["live_fallback"] == "followup" and "remote_asr" not in second.info
-        assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [180]
         assert model.transcribe.call_count == 1 and len(socket.created) == 1
         assert b"".join(socket.inputs) == first.audio.tobytes() + second.audio.tobytes()
+        approve_live_timer(pipe, socket)
+        assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [180]
         wake(pipe)
         third = utterance(pipe, 33)
         finish(pipe)
@@ -553,6 +648,11 @@ def test_never_opens_live_on_normal_response_bad_auth_or_disabled(scenario, sock
         else:
             finish(pipe)
             assert turn.status == "ok"
+            assert not pipe.responder.ctx.timers.pending()
+            if scenario == "healthy":
+                model.transcribe.return_value = Transcript("確認")
+                utterance(pipe, 22)
+                finish(pipe)
             assert bool(pipe.responder.ctx.timers.pending()) == (scenario == "healthy")
         assert "live_fallback" not in turn.info
         socket.factory.assert_not_called()
@@ -587,13 +687,13 @@ def test_live_drops_mid_reply_plays_error_after_the_spoken_part(socket):
 
 
 def test_live_drops_after_committed_tool_speaks_confirmed_result_once(socket):
-    socket.events.extend([*transcript("計五分鐘，同埋報時。"), call(duration=300, more=True), OSError()])
+    socket.events.extend([*transcript("今日幾號，同埋報時。"), call("date_today", more=True), OSError()])
     with service(outage()) as cfg, pipeline(cfg) as pipe:
         turn = utterance(pipe)
         finish(pipe)
         assert turn.status == "error" and len(socket.created) == 1
-        assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [300]
-        assert turn.info["reply_text"].count("五分鐘") == 1 and "未確認" in turn.info["reply_text"]
+        assert not pipe.responder.ctx.timers.pending()
+        assert turn.info["reply_text"].count("今日係") == 1 and "未確認" in turn.info["reply_text"]
         assert UNAVAILABLE not in turn.info["reply_text"]
 
 
@@ -672,6 +772,7 @@ def test_discovery_and_live_fallback_order(cause, socket):
                 finish(pipe)
                 assert turn.info["live_fallback"] == "asr_unavailable"
                 assert b"".join(socket.inputs) == turn.audio.tobytes()
+                approve_live_timer(pipe, socket)
                 assert [t.seconds for t in pipe.responder.ctx.timers.pending()] == [300]
             expected = [("/explicit", turn.audio.tobytes())] if cause.startswith("fixed") else []
             assert gw.posts == expected

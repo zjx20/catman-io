@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .normalize import to_hk
+
 DIGITS = {
     "零": 0,
     "〇": 0,
@@ -257,7 +259,7 @@ def parse_date(s: str) -> str | None:
     return None
 
 
-PERCENT = rf"(?:{NUM}(?:%|成|個巴仙|percent|pa)|一半|最大|最細|最小|最高|最低)"
+PERCENT = rf"(?:百分之{NUM}|{NUM}(?:%|成|個巴仙|percent|pa)|一半|最大|最細|最小|最高|最低)"
 PERCENT_ANSWER = rf"(?:{PERCENT}|{NUM})"  # 被追问「幾多呀？」时可以只答个数
 
 
@@ -270,6 +272,8 @@ def parse_percent(s: str) -> int | None:
         return 100
     if s in ("最細", "最小", "最低"):
         return 10
+    if m := re.fullmatch(rf"百分之({NUM})", s):
+        s = m[1] + "%"
     m = re.fullmatch(rf"({NUM})(%|成|個巴仙|percent|pa)?", s)
     if not m:
         return None
@@ -292,6 +296,20 @@ class SlotType:
     answer: str | None = None
     # 自由文本：什么都匹配得上，所以只在被问到时才取，而且取整句；不会从别的答话里"顺带"捞出来
     freeform: bool = False
+
+
+def single_answer(st: SlotType, heard: str) -> Any:
+    """整句只含所问参数。保留小数点、符号和句中标点，不能把「1.5」或「1 5」听成「15」。"""
+    text = to_hk(heard)
+    if st.freeform or re.search(r"\d\s+\d", text):
+        return None
+    text = re.sub(r"\s+", "", text).rstrip("。.!?,呀啊吖啦喇吧呢")
+    if not re.fullmatch(st.answer or st.pattern, text):
+        return None
+    try:
+        return st.parse(text)
+    except (ValueError, OverflowError):
+        return None
 
 
 # 必填槽位缺了、意图又没写 ask 时的追问语（按类型）

@@ -280,6 +280,10 @@ class VoicePipeline:
         cmds += self.dialog.on_frame(now, frame, dets, prob)
         for cmd in cmds:
             self._execute(cmd, now)
+        if previous_state == State.FOLLOWUP and self.dialog.state == State.IDLE:
+            # 追问超时或按了停止，及时丢掉待确认的请求。Live 自己在 park / close 时清理。
+            if getattr(self.responder, "confirmation", None) is not None:
+                self.responder.cancel()
         if self._continue_live and (
             dets or self.dialog.state == State.IDLE or (self.dialog.turn and self.dialog.turn.kind != "voice")
         ):
@@ -497,6 +501,7 @@ class VoicePipeline:
             except RemoteError as exc:
                 if turn.cancelled.is_set():
                     return
+                self.responder.cancel()  # 不能让确认跨过识别失败或故障切换
                 log.warning("turn %s: %s", turn.id, exc)
                 turn.info["remote_asr"] = {
                     **stream.stats(),
@@ -658,8 +663,28 @@ class VoicePipeline:
             return
         if turn.info.get("live_fallback") and turn.info.get("error"):
             self._play_unavailable(turn)
-        self.speaker.wait(timeout=120.0)
+        drained = self.speaker.wait(timeout=120.0)
         if turn.cancelled.is_set():
+            return
+        if (
+            turn.info.get("confirmation") == "pending"
+            and self.tts is not None
+            and (
+                not drained
+                or self.speaker.volume <= 0
+                or turn.gen not in self.speaker.first_audio
+                or self.speaker.failed_gen == turn.gen
+                or turn.info.get("live_tts_failed")
+            )
+        ):
+            # 无声、播放失败或只播了一部分：用户没有听完整个提议，不打开确认窗口。
+            turn.cancelled.set()
+            self.responder.cancel()
+            if not drained:
+                self.speaker.stop()
+            turn.info.update(ok=False, confirmation="invalid")
+            turn.info.setdefault("error", "confirmation prompt not delivered")
+            self.events.put(TurnFailed(turn.id, turn.info["error"]))
             return
         if turn.info.get("tts_failed"):
             self.events.put(TurnFailed(turn.id, turn.info["error"]))

@@ -5,7 +5,8 @@
   const STATE_TEXT = { idle: '待唤醒', listening: '聆听中，请说话', thinking: '思考中', speaking: '播报中',
                        followup: '跟进：可以直接接着说' };
   const STATUS_TEXT = { ok: '完成', no_speech: '没听到说话', empty: '没听清', cancelled: '被打断',
-                        timeout: '超时', error: '出错' };
+                        timeout: '超时', error: '出错', pending: '待确认', confirmed: '已确认',
+                        declined: '已放弃', invalid: '未确认', failed: '执行失败' };
   const state = { ws: null, ctx: null, stream: null, node: null, running: false,
                   playCtx: null, gain: null, nextTime: 0, sources: [], volume: 0.8,
                   hello: null, curState: 'idle', stateSince: 0, turns: 0 };
@@ -115,18 +116,21 @@
     if (m.reprompted) notes.push('重听了一次');
     if (m.language) notes.push(({ yue: '粤语', zh: '普通话', other: '其他语言', unknown: '语种待确认' })[m.language] || m.language);
     if (m.intent === 'timer.set' && m.slots?.duration) notes.push(`计时 ${m.slots.duration} 秒`);
+    // 回合正常结束仍可能只是提问，不能把操作标成已完成。
+    let status = m.status;
+    if (status === 'ok' && m.confirmation) status = m.action_ok === false ? 'failed' : m.confirmation;
     if (m.blocked) notes.push('已拦截动作');
     if (m.retry_seconds) notes.push(`约 ${Math.ceil(m.retry_seconds / 60)} 分钟后可重试`);
     for (const tool of m.tools || []) {
-      const result = tool.ask ? '待补充' : (tool.ok ? '成功' : '失败');
       const label = ({ 'history.search': '查阅聊天历史', 'memory.update': '更新记忆' })[tool.name];
-      notes.push(`${label || tool.name} ${result}`);
+      const result = tool.ask ? '待补充' : (tool.ok ? '成功' : '失败');
+      notes.push(tool.confirmation ? (label || tool.name) : `${label || tool.name} ${result}`);
     }
     if (m.wake_model === 'manual') notes.push('按钮唤醒');
     else if (m.wake_score != null) notes.push(`唤醒分 ${m.wake_score.toFixed(2)}`);
     const div = document.createElement('div'); div.className = 'turn';
     div.innerHTML =
-      `<div><span class="tag ${esc(m.status)}">${STATUS_TEXT[m.status] || esc(m.status)}</span> ` +
+      `<div><span class="tag ${esc(status)}">${STATUS_TEXT[status] || esc(status)}</span> ` +
       `<span class="hint">${notes.map(esc).join(' · ')}</span></div>` +
       (m.text ? `<div><span class="who">你</span>${esc(m.text)}` +
                 (m.intent ? `<span class="intent">${esc(m.intent)}</span>` : '') + '</div>' : '') +

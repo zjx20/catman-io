@@ -24,6 +24,11 @@ def test_builtin_lint_clean(builtin):
     [
         ("而家幾點呀", "time.now", {}),
         ("宜家幾多點啊", "time.now", {}),
+        ("小猫人，请问现在是几点钟了？", "time.now", {}),
+        ("现在几点了", "time.now", {}),
+        ("<|yue|>唔该话，我知而家几点。", "time.now", {}),
+        ("而家系咩时间啊？", "time.now", {}),
+        ("幫我睇吓而家幾點幾分呀？", "time.now", {}),
         ("幫我set個十分鐘嘅timer", "timer.set", {"duration": 600}),
         ("三個字之後叫我", "timer.set", {"duration": 900}),
         ("帮我锡个十分钟嘅 TIMER", "timer.set", {"duration": 600}),
@@ -55,6 +60,21 @@ def test_builtin_matches(builtin, text, intent, slots):
 )
 def test_builtin_does_not_match_chat(builtin, text):
     assert builtin.match(text) is None, builtin.match(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "幫我睇吓聽朝幾點要起身",
+        "你知唔知而家幾點收工",
+        "請問倫敦而家幾點",
+        "而家幾點同埋今日幾號",
+        "現在幾點了用廣東話點講",
+        "帮我报个事啊",
+    ],
+)
+def test_other_time_questions_are_not_local_clock_requests(builtin, text):
+    assert builtin.match(text) is None
 
 
 def test_slot_parse_failure_skips_rule(builtin):

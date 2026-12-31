@@ -151,13 +151,16 @@ def test_echo_responder_and_max_seconds(tmp_path, models):
 
 
 def test_timer_fires_through_the_pipeline(tmp_path, models):
+    from unittest.mock import Mock
+
     from catman_io.journal import Journal, JournalWriter
     from catman_io.responder import build_responder
 
     wake = read_wav("tests/data/positive_siu_maau_jan_hiugaai.wav")
     sentence = read_wav("tests/data/negative_weather_wanlung.wav")
     gap = np.zeros(int(0.4 * 16000), dtype=np.int16)
-    wav = make_wav(tmp_path / "in.wav", gap, wake, gap, sentence, gap)
+    pause = np.zeros(2 * 16000, dtype=np.int16)
+    wav = make_wav(tmp_path / "in.wav", gap, wake, gap, sentence, pause, sentence, gap)
     cfg = Config.load(None)
     cfg.data_dir = str(tmp_path)
     cfg.dialog.followup_seconds = 1.0
@@ -169,6 +172,8 @@ def test_timer_fires_through_the_pipeline(tmp_path, models):
     ended = []
 
     def on_turn(turn, status):
+        if not ended:
+            assert not responder.ctx.timers.pending()
         writer(turn, status)
         ended.append((turn.kind, status))
 
@@ -180,17 +185,19 @@ def test_timer_fires_through_the_pipeline(tmp_path, models):
         vad=SileroVAD(),
         speaker=speaker,
         responder=responder,
-        asr=FakeASR("計時兩秒"),
+        asr=Mock(transcribe=Mock(side_effect=[Transcript("計時兩秒"), Transcript("確認")])),
         tts=tts,
         on_turn=on_turn,
         timers=responder.ctx.timers,
     )
     responder.ctx.clock = pipe.clock
     pipe.run()
-    assert tts.texts == ["好，兩秒後叫你。", "兩秒到喇"]
-    assert ended == [("voice", "ok"), ("alarm", "ok")]
+    assert tts.texts == ["要幫你計兩秒，確認開始嗎？", "好，兩秒後叫你。", "兩秒到喇"]
+    assert ended == [("voice", "ok"), ("voice", "ok"), ("alarm", "ok")]
     recs = journal.records()
-    assert [r["turn_kind"] for r in recs] == ["voice", "alarm"] and recs[0]["intent"] == "timer.set"
+    assert [r["turn_kind"] for r in recs] == ["voice", "voice", "alarm"] and recs[0]["intent"] == "timer.set"
+    assert recs[0]["confirmation"] == "pending" and "action_ok" not in recs[0]
+    assert recs[1]["confirmation"] == "confirmed" and recs[1]["action_ok"]
     assert (
         recs[0]["slots"] == {"duration": 2}
         and recs[0]["lat_first_audio_ms"] is not None
@@ -206,9 +213,17 @@ def test_live_pipeline_wake_real_vad_no_local_asr(tmp_path, models, monkeypatch)
     wake = read_wav("tests/data/positive_siu_maau_jan_hiugaai.wav")
     sentence = read_wav("tests/data/negative_weather_wanlung.wav")
     gap = np.zeros(8000, dtype=np.int16)
-    path = make_wav(tmp_path / "live.wav", gap, sentence, gap, wake, gap, sentence, gap)
+    pause = np.zeros(2 * 16000, dtype=np.int16)
+    path = make_wav(tmp_path / "live.wav", gap, sentence, gap, wake, gap, sentence, pause, sentence, gap)
     sock = FakeSocket()
-    sock.events.extend([*transcript("幫我計五分鐘"), call(duration=300)])
+    sock.events.extend(
+        [
+            *transcript("幫我計五分鐘"),
+            call(duration=300),
+            *transcript("確認"),
+            call("confirm_action", accept=True),
+        ]
+    )
     monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
     monkeypatch.setattr("catman_io.asr.create_recognizer", lambda _: pytest.fail("unexpected local ASR"))
     tts = FakeTTS()
@@ -227,18 +242,21 @@ def test_live_pipeline_wake_real_vad_no_local_asr(tmp_path, models, monkeypatch)
     pipe = build_pipeline(cfg, input_wav=path, output=out, on_turn=lambda t, s: done.append((t, s)))
     assert pipe.asr is None and not sock.created
     pipe.run()
-    assert len(done) == 1 and done[0][1] == "ok"
+    assert [s for _, s in done] == ["ok", "ok"]
     turn = done[0][0]
-    assert len(sock.inputs) > 2 and b"".join(sock.inputs) == turn.audio.tobytes()
+    assert len(sock.inputs) > 2 and b"".join(sock.inputs) == b"".join(t.audio.tobytes() for t, _ in done)
     assert len(turn.audio) < len(sentence) + 16000 and len(sock.created) == 1
-    assert len(clocks) == 1 and clocks[0].startswith("而家")
-    assert tts.texts == ["好，五分鐘後叫你。"] and len(out.audio) == 4800
+    assert len(clocks) == 2 and all(text.startswith("而家") for text in clocks)
+    assert tts.texts == ["要幫你計五分鐘，確認開始嗎？", "好，五分鐘後叫你。"] and len(out.audio) == 9600
     assert not sock.connected and not pipe._worker.is_alive()
     assert [t.seconds for t in pipe.timers.pending()] == [300]
     assert not list(cfg.journal_dir.rglob("*.wav"))
-    [record] = [json.loads(line) for line in (tmp_path / "history.jsonl").read_text("utf-8").splitlines()]
+    record, confirmed = [
+        json.loads(line) for line in (tmp_path / "history.jsonl").read_text("utf-8").splitlines()
+    ]
     assert set(record) == {"at", "user", "assistant", "kind"} and record["kind"] == "command"
-    assert record["user"] == "幫我計五分鐘" and record["assistant"] == "好，五分鐘後叫你。"
+    assert record["user"] == "幫我計五分鐘" and record["assistant"] == "要幫你計五分鐘，確認開始嗎？"
+    assert confirmed["user"] == "確認" and confirmed["assistant"] == "好，五分鐘後叫你。"
 
 
 def test_run_live_only_skips_remote_asr_without_token(tmp_path, models, monkeypatch, capsys):
@@ -262,4 +280,4 @@ def test_run_live_only_skips_remote_asr_without_token(tmp_path, models, monkeypa
     monkeypatch.setattr("catman_io.stream.gemini.GeminiSocket", lambda _: sock)
     assert main(["run", "-c", str(config), "--live-only", "--wav", str(wav), "--no-tts"]) == 0
     assert len(sock.created) == 1 and len(sock.inputs) > 1
-    assert "好，五分鐘後叫你。" in capsys.readouterr().out
+    assert "要幫你計五分鐘，確認開始嗎？" in capsys.readouterr().out

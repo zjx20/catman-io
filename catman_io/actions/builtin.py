@@ -138,11 +138,16 @@ def act_volume_down(intent: Intent, ctx: ActionContext) -> ActionResult:
     return _volume(ctx, max(0.1, cur - 0.15), "細聲咗。")
 
 
+def volume_percent(value: int) -> int:
+    """语音调节保留最低 5%，确认和实际设置必须一致。"""
+    return max(5, min(100, int(value)))
+
+
 def act_volume_set(intent: Intent, ctx: ActionContext) -> ActionResult:
     if bad := _require(intent, "percent"):
         return bad
-    p = int(intent.slots["percent"])
-    return _volume(ctx, max(0.05, p / 100.0), f"音量{p}%。")
+    p = volume_percent(intent.slots["percent"])
+    return _volume(ctx, p / 100.0, f"音量{p}%。")
 
 
 def act_mute(intent: Intent, ctx: ActionContext) -> ActionResult:

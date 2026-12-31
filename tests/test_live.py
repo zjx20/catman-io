@@ -137,7 +137,16 @@ def results(session):
     return [x for x in session.socket.sent if x["event_type"] == "function_result"]
 
 
-def test_cantonese_timer_in_one_request_and_no_echo(session):
+async def approve(session, text="確認", lang="yue"):
+    assert session.confirmation and results(session)[-1]["result"]["confirmation_required"]
+    turn, spoken, resp = await ask(
+        session, *transcript(text), call("confirm_action", accept=True, spoken_language=lang)
+    )
+    assert turn.info["confirmation"] == "confirmed" and session.confirmation is None
+    return turn, spoken, resp
+
+
+def test_cantonese_timer_requires_confirmation_and_no_echo(session):
     async def run():
         t, audio, res = await ask(
             session,
@@ -147,7 +156,8 @@ def test_cantonese_timer_in_one_request_and_no_echo(session):
             call("timer_cancel"),
             IDLE,
         )
-        assert res.ok and audio == [("好，五分鐘後叫你。", False)]
+        assert res.ok and res.followup and audio == [("要幫你計五分鐘，確認開始嗎？", False)]
+        assert not timers(session) and "action_ok" not in t.info
         socket = session.socket
         assert b"".join(socket.inputs) == t.audio.tobytes()
         assert list(map(len, socket.inputs)) == [2560, 2560, 6880]
@@ -157,11 +167,14 @@ def test_cantonese_timer_in_one_request_and_no_echo(session):
             "function_result",
         ]
         assert results(session)[0]["result"]["spoken"]
+        assert t.info["live_tools"] == [{"name": "timer.set", "confirmation": "pending"}]
+        t, audio, res = await approve(session)
+        assert res.ok and audio == [("好，五分鐘後叫你。", False)]
         assert timers(session) == [300]
         rec = build_record(t, "ok")
         assert rec["tier"] == "live" and rec["asr_backend"] == "gemini-4-live"
         assert rec["live_tools"] == [{"name": "timer.set", "ok": True}]
-        assert rec["live_connect_ms"] >= 0 and "lat_live_ms" in rec
+        assert rec["confirmation"] == "confirmed" and "lat_live_ms" in rec
         # 上一轮残留的字幕、动作甚至 idle 都不能串进来。
         t, audio, res = await ask(session, *transcript("而家幾點？"), call("time_now"))
         assert res.ok and "再確認" not in str(audio) and "十二點半" in audio[0][0]
@@ -183,6 +196,8 @@ def test_coach_mandarin_then_accept_cantonese_with_changed_duration(session):
         assert result.followup and "唔該幫我計十分鐘呀" in audio[0][0] and not timers(session)
         assert t.info["live_blocked"] and results(session)[0]["is_error"]
         t, audio, result = await ask(session, *transcript("唔該，幫我計五分鐘呀"), call(duration=300))
+        assert "五分鐘" in audio[0][0] and not timers(session)
+        t, audio, result = await approve(session)
         assert result.ok and timers(session) == [300]
         assert audio == [("好，五分鐘後叫你。", False)] and t.info["asr_lang"] == "yue"
 
@@ -210,6 +225,8 @@ def test_explicit_practice_and_one_imitation_never_act(session, text):
         t, audio, result = await ask(session, *transcript("幫我計五分鐘"), call(duration=300), IDLE)
         assert "冇做" in audio[0][0] and t.info["live_blocked"] and not timers(session)
         await ask(session, *transcript("幫我計五分鐘"), call(duration=300))
+        assert not timers(session)
+        await approve(session)
         assert timers(session) == [300]
 
     asyncio.run(run())
@@ -230,6 +247,8 @@ def test_timer_waits_for_rest_of_user_transcript(session, finish):
         bidi.decode({"voiceActivity": {"type": "ACTIVITY_END"}})
     t, _, _ = asyncio.run(ask(session, *bidi.events))
     if finish == "complete":
+        assert not timers(session) and t.info["confirmation"] == "pending"
+        asyncio.run(approve(session))
         assert timers(session) == [300]
     else:
         assert t.info["live_blocked"] and not timers(session)
@@ -243,6 +262,8 @@ def test_practice_marked_by_model_only_protects_next_imitation(session):
         t, _, _ = await ask(session, *transcript("幫我計五分鐘"), call(duration=300), IDLE)
         assert t.info["live_blocked"] and not timers(session)
         await ask(session, *transcript("幫我計五分鐘"), call(duration=300))
+        assert not timers(session)
+        await approve(session)
         assert timers(session) == [300]
 
     asyncio.run(run())
@@ -267,6 +288,8 @@ def test_missing_or_conflicting_duration_asks_again_then_accepts_slot(session):
         _, audio, result = await ask(session, *transcript("三分鐘。"), call(duration=600), IDLE)
         assert result.followup and "幾耐" in audio[0][0] and not timers(session)
         t, _, result = await ask(session, *transcript("三分鐘。"), call(duration=180), IDLE)
+        assert not timers(session) and result.followup
+        await approve(session)
         assert timers(session) == [180]
         t, _, _ = await ask(session, *transcript("五分鐘呀。"), call(duration=300), IDLE)
         assert t.info["live_blocked"] and timers(session) == [180]
@@ -284,10 +307,12 @@ def test_mandarin_can_fill_only_the_pending_cantonese_timer(session, answer, sec
         assert result.followup and not timers(session)
         event = call(duration=seconds, spoken_language="zh")
         t, _, result = await ask(session, *transcript(answer), event)
-        assert result.ok and timers(session) == [seconds]
+        assert result.ok and result.followup and not timers(session)
         assert t.info["asr_lang"] == "zh" and not t.info.get("live_blocked")
         assert t.info["slots"] == {"duration": seconds}
         assert len(session.socket.created) == 1
+        await approve(session, "确认。", "zh")
+        assert timers(session) == [seconds]
         t, _, _ = await ask(session, *transcript(answer), event)
         assert t.info["live_blocked"] and timers(session) == [seconds]
 
@@ -304,7 +329,9 @@ def test_mandarin_volume_followup_with_history(session, answer):
         t, _, _ = await ask(
             session, *transcript(answer), call("volume_set", percent=30, spoken_language="zh")
         )
-        assert not t.info.get("live_blocked") and speaker.volume == 0.3
+        assert not t.info.get("live_blocked") and speaker.volume == 0.6
+        await approve(session)
+        assert speaker.volume == 0.3
 
     asyncio.run(run())
 
@@ -374,6 +401,8 @@ def test_mandarin_slot_conflict_asks_again_instead_of_guessing(session):
         t, _, _ = await ask(session, *transcript("三分钟"), call(duration=600, spoken_language="zh"))
         assert not timers(session) and t.info["ask"] == "duration"
         await ask(session, *transcript("三分钟"), call(duration=180, spoken_language="zh"))
+        assert not timers(session)
+        await approve(session)
         assert timers(session) == [180]
 
     asyncio.run(run())
@@ -480,15 +509,15 @@ def test_missing_tool_summary_reports_completed_actions_once(session, finish):
     t, audio, result = asyncio.run(
         ask(
             session,
-            *transcript("幫我計五分鐘，順便話我知而家幾點。"),
-            call(duration=300, more=True),
-            call(cid="2", duration=300, more=True),
+            *transcript("今日幾號，順便話我知而家幾點。"),
+            call("date_today", "1", more=True),
+            call("date_today", "2", more=True),
             call("time_now", "3"),
             finish,
         )
     )
-    assert timers(session) == [300] and len(t.info["live_tools"]) == 2
-    assert len(audio) == 1 and audio[0][0].count("五分鐘") == 1 and "十二點半" in audio[0][0]
+    assert not timers(session) and len(t.info["live_tools"]) == 2
+    assert len(audio) == 1 and audio[0][0].count("2月9號") == 1 and "十二點半" in audio[0][0]
     assert result.ok == (finish == IDLE)
     assert ("未確認" in audio[0][0]) == (finish != IDLE)
 
@@ -537,7 +566,9 @@ def test_reuse_clock_and_timer_examples_only_when_model_is_teaching(session):
         t, words, _ = await ask(session, *transcript("现在几点了？"), speech("你可以話而家幾點呀？"), IDLE)
         assert "廣東話可以講「而家幾點呀」" in words[0][0] and not t.info.get("live_tools")
         t, words, _ = await ask(session, *transcript("唔該幫我計五分鐘呀"), call(duration=300))
-        assert "多餘" not in str(words) and timers(session) == [300]
+        assert "多餘" not in str(words) and not timers(session)
+        await approve(session)
+        assert timers(session) == [300]
 
     asyncio.run(run())
 
@@ -627,7 +658,7 @@ def test_tool_allowlist_modes_invalid_values_and_limit(session):
         assert await guard.call(call(duration=300)) is None
         with pytest.raises(LiveError, match="limit"):
             await guard.call(call("timer_cancel", "2"))
-        assert timers(session) == [300]
+        assert guard.proposal and not timers(session)
 
     asyncio.run(run())
 
@@ -724,6 +755,7 @@ def test_history_budget_counts_serialized_text_and_keeps_whole_records(session):
 def test_reconnect_does_not_forget_confirmed_actions_or_replay_them(session):
     async def run():
         await ask(session, *transcript("幫我計五分鐘呀"), call(duration=300), IDLE)
+        await approve(session)
         session.reconnect = True
         session.socket.failure = LiveBusy("retry in 2s")
         _, _, result = await ask(session)
@@ -743,6 +775,7 @@ def test_can_disable_transfer_without_losing_live_slot_followup(session):
         session.config.history_turns = 0
         await ask(session, *transcript("幫我計時"), call(), IDLE)
         await ask(session, *transcript("三分鐘"), call(duration=180), IDLE)
+        await approve(session)
         assert timers(session) == [180]
         session.reconnect = True
         await ask(session, *transcript("你好"), *transcript("你好！", "model"), IDLE)
@@ -787,8 +820,10 @@ def test_disconnect_after_action_never_retries_and_still_speaks(session):
                 raise RuntimeError("disconnected")
             await send(kind, **fields)
 
-        session.socket.send = drop_response
         _, audio, res = await ask(session, *transcript("幫我計五分鐘"), call(duration=300))
+        assert not timers(session)
+        session.socket.send = drop_response
+        _, audio, res = await approve(session)
         assert res.ok and audio == [("好，五分鐘後叫你。", False)] and session.reconnect
         session.socket.send = send
         await ask(session, *transcript("幾點？"), call("time_now"))
@@ -937,9 +972,10 @@ def test_cancelled_tool_and_unknown_language_do_not_delegate(session):
                 t.cancelled.set()
             await LiveTools(r, rs, t).call(call("delegate", task="test", spoken_language=lang))
         assert not posted
-        t = make_turn(info={"asr_text": "幫我寫個清單"})
-        reply = await LiveTools(r, rs, t).call(call("delegate", task="test"))
-        assert reply.local and posted == ["test"]
+        _, audio, reply = await ask(session, *transcript("幫我寫個清單"), call("delegate", task="test"))
+        assert reply.followup and "test" in audio[0][0] and not posted
+        await approve(session)
+        assert posted == ["test"]
 
     asyncio.run(run())
 

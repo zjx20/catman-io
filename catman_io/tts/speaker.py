@@ -113,6 +113,7 @@ class Speaker:
         self.current_gen: int | None = None
         self.first_audio: dict[int, float] = {}
         self.first_progress: dict[int, float] = {}
+        self.failed_gen: int | None = None
         self._q: deque[tuple[int | None, np.ndarray, bool]] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -199,6 +200,8 @@ class Speaker:
             try:
                 self.output.write(block)
             except Exception:  # noqa: BLE001
+                if gen is not None and not progress:
+                    self.failed_gen = gen
                 log.exception("speaker write failed")
             with self._cv:
                 if not self._q:

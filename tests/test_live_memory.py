@@ -16,7 +16,7 @@ from catman_io.responder import build_responder
 from catman_io.stream.memory import LiveMemory, MemoryRequestError, keywords
 from catman_io.stream.session import LiveSession
 from catman_io.stream.tools import setup
-from tests.test_live import FakeSocket, ask, call, make_turn, results, speech, timers, transcript
+from tests.test_live import FakeSocket, approve, ask, call, make_turn, results, speech, timers, transcript
 
 NOW = dt.datetime(2026, 2, 14, 21, 45)
 
@@ -252,6 +252,7 @@ def test_tutor_can_recall_lessons_and_empty_search_is_explicit(cfg):
             "speak",
             "history_search",
             "memory_update",
+            "confirm_action",
         ]
         t = make_turn(info={"asr_text": "上次練習咗點問路？"})
         tools = s._turn_tools(t)
@@ -366,6 +367,8 @@ def test_history_does_not_prevent_a_fresh_cantonese_command(cfg):
     s = fresh(cfg)
     s.memory.remember(saved("上次講過計三分鐘"), "ok", NOW)
     asyncio.run(ask(s, *transcript("幫我計五分鐘呀"), call(duration=300)))
+    assert not timers(s)
+    asyncio.run(approve(s))
     assert timers(s) == [300]
 
 
@@ -529,7 +532,10 @@ def test_explicit_save_then_correct_then_forget_across_new_sessions(cfg):
             call("timer_set", "bad", duration=300),
             speech("好，記低咗喇。", "chat", "yue"),
         )
-        [result] = [entry["result"] for entry in results(a)]
+        assert not a.memory.notes_path.exists() and "芒果" not in t.info["reply_text"]
+        a.memory.remember(t, "ok", NOW)
+        t, _, _ = await approve(a)
+        result = results(a)[-1]["result"]
         assert result["ok"] and result["spoken"] and result["expires_at"] is None
         assert t.info["reply_text"] == "好呀，我記住咗喇。"
         assert t.info["live_tools"] == [{"name": "memory.update", "ok": True}]
@@ -543,6 +549,8 @@ def test_explicit_save_then_correct_then_forget_across_new_sessions(cfg):
             call("memory_update", op="save", scope="long", content="隻貓叫布甸", id=result["id"]),
             speech("改好喇。", "chat", "yue"),
         )
+        assert "芒果" in fresh(cfg)._history_seed()
+        await approve(b)
         c = fresh(cfg)
         assert "布甸" in c._history_seed() and "芒果" not in c._history_seed()
         await ask(
@@ -551,7 +559,9 @@ def test_explicit_save_then_correct_then_forget_across_new_sessions(cfg):
             call("memory_update", op="forget", id=result["id"]),
             speech("忘記咗喇。", "chat", "yue"),
         )
-        assert results(c)[0]["result"]["forgotten"] and not fresh(cfg)._history_seed()
+        assert "布甸" in fresh(cfg)._history_seed()
+        await approve(c)
+        assert results(c)[-1]["result"]["forgotten"] and not fresh(cfg)._history_seed()
         assert c.memory.search(keywords("芒果"), NOW)  # 忘掉一条笔记不会擅自删聊天记录
 
     asyncio.run(run())
@@ -644,10 +654,14 @@ def test_imported_chat_cannot_supply_missing_arguments_or_change_a_device(cfg):
         t, _, _ = await ask(session, *transcript("我想較個計時器"), call(duration=300))
         assert t.info["ask"] == "duration" and not timers(session)
         await ask(session, *transcript("三分鐘"), call(duration=180))
+        assert not timers(session)
+        await approve(session)
         assert timers(session) == [180]
         t, _, _ = await ask(session, *transcript("音量幫我改一改"), call("volume_set", percent=80))
         assert t.info["ask"] == "percent" and speaker.volume == 0.6
         await ask(session, *transcript("三成"), call("volume_set", percent=30))
+        assert speaker.volume == 0.6
+        await approve(session)
         assert speaker.volume == 0.3
         t, _, _ = await ask(session, *transcript("今日好開心"), call("timer_cancel"))
         assert t.info["live_blocked"] and timers(session) == [180]
@@ -723,6 +737,8 @@ def test_spoken_duration_question_only_arms_followup_in_current_session(cfg, nat
         assert s.memory.search(keywords("計時"), NOW)[0]["kind"] == "command"
         assert not fresh(cfg)._history_seed()
         await ask(s, *transcript("三分鐘"), call(duration=180))
+        assert not timers(s)
+        await approve(s)
         assert timers(s) == [180]
 
     asyncio.run(run())
@@ -735,3 +751,35 @@ def test_freeform_timer_question_is_not_imported_as_chat(cfg):
     assert turn.info["ask"] == "duration" and turn.info["reply_text"] == question
     s.memory.remember(turn, "ok", NOW)
     assert not fresh(cfg)._history_seed()
+
+
+def test_declining_explicit_memory_edit_does_not_change_notes(cfg):
+    async def run():
+        a = fresh(cfg)
+        note = a.memory.update(NOW, op="save", scope="long", content="我隻貓叫芒果", explicit=True)
+        before = a.memory.notes_path.read_bytes()
+        t, _, _ = await ask(
+            a, *transcript("幫我忘記隻貓個名"), call("memory_update", op="forget", id=note["id"])
+        )
+        assert t.info["confirmation"] == "pending" and "芒果" not in t.info["reply_text"]
+        assert note["id"] not in str(t.info) and a.memory.notes_path.read_bytes() == before
+        t, _, _ = await ask(a, *transcript("唔使喇"), call("confirm_action", accept=False))
+        assert t.info["confirmation"] == "declined" and a.memory.notes_path.read_bytes() == before
+
+    asyncio.run(run())
+
+
+def test_confirmation_does_not_erase_another_sessions_edit(cfg):
+    async def run():
+        a = fresh(cfg)
+        note = a.memory.update(NOW, op="save", scope="long", content="隻貓叫芒果", explicit=True)
+        await ask(a, *transcript("幫我忘記隻貓個名"), call("memory_update", op="forget", id=note["id"]))
+        assert "芒果" not in str(results(a))
+        fresh(cfg).memory.update(
+            NOW, op="save", scope="long", content="隻貓叫布甸", note_id=note["id"], explicit=True
+        )
+        t, _, _ = await approve(a)
+        assert t.info["action_ok"] is False and "布甸" in fresh(cfg)._history_seed()
+        assert "芒果" not in str(t.info) and "布甸" not in str(results(a))
+
+    asyncio.run(run())

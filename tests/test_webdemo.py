@@ -247,6 +247,7 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, mo
     cfg.tts.backend = "none"
     cfg.dialog.earcons = False
     cfg.dialog.followup_seconds = 0
+    cfg.vad.followup_guard_ms = 0  # 无播放且整段一次发完，墙钟不会随静音帧前进
     cfg.journal.enabled = False
     sock = FakeSocket()
     interim = event("output.transcript.delta", transcription_type="interim", transcript_id="user", text="幫")
@@ -308,12 +309,25 @@ def test_live_websocket_user_and_model_captions(ready, tmp_path, monkeypatch, mo
 
             turn = await asyncio.wait_for(drain(), 5)
             assert turn["live_fallback"] == {"outage": "asr_unavailable", "hybrid": "rule_miss"}.get(mode)
-            assert captions == [("user", "幫"), ("user", "幫我計五分鐘"), ("model", "好，五分鐘後叫你。")]
+            prompt = "要幫你計五分鐘，確認開始嗎？"
+            assert captions == [("user", "幫"), ("user", "幫我計五分鐘"), ("model", prompt)]
             assert turn["text"] == "幫我計五分鐘" and turn["slots"] == {"duration": 300}
-            assert turn["tools"] == [{"name": "timer.set", "ok": True}]
+            assert turn["tools"] == [{"name": "timer.set", "confirmation": "pending"}]
+            assert turn["confirmation"] == "pending" and turn["action_ok"] is None
             assert turn["latency"]["live"] is not None and not turn["error"]
             memory = json.loads((tmp_path / "history.jsonl").read_text("utf-8"))
-            assert memory["user"] == "幫我計五分鐘" and memory["assistant"] == "好，五分鐘後叫你。"
+            assert memory["user"] == "幫我計五分鐘" and memory["assistant"] == prompt
+            sock.events.extend([*transcript("確認"), call("confirm_action", accept=True)])
+            await ws.send_bytes(
+                np.concatenate(
+                    [silence] * 7 + [read_wav(DATA / "negative_weather_wanlung.wav")] + [silence] * 11
+                ).tobytes()
+            )
+            confirmed = await asyncio.wait_for(drain(), 5)
+            assert confirmed["confirmation"] == "confirmed" and confirmed["followup"]
+            assert confirmed["action_ok"] is True
+            assert confirmed["tools"] == [{"name": "timer.set", "ok": True}]
+            assert confirmed["reply"] == "好，五分鐘後叫你。"
             assert not (tmp_path / "journal").exists()
             assert len(sock.created) == 1 and len(sock.inputs) > 1
             await ws.close()
