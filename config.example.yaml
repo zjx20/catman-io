@@ -127,6 +127,7 @@ tts:
     voice: ""           # 空 = 服务端默认音色，随附 Pokka 默认 ko-f
     first_audio_timeout: 2.0  # 首个非空音频包的等待时间，秒
     packet_timeout: 2.0       # 后续音频包或结束事件的等待时间，秒
+    startup_buffer_ms: 100    # 句首至少积攒的音频时长，0 表示首包即播
     fallback_to_edge: false   # 允许远端暂不可用且本句尚未出声时发给 Edge，需额外安装 [tts]
 
 speaker:

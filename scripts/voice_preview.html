@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>小貓人 · 粤语试听室</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ink:#172d29;--dim:#64716d;--paper:#f5f5ef;--line:#e0e5dc;--green:#175d4f;--dark:#123e36;--mint:#dff1e7;--lime:#d4f58d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button,a{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button{cursor:pointer;background:none;padding:0;border:0}
+button:disabled{opacity:.42;cursor:default}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #ee9357;outline-offset:3px}
+a{color:inherit}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+svg.solid{fill:currentColor;stroke:none}
+.row{display:flex;align-items:center;gap:10px}
+.spread{justify-content:space-between}
+.shell{max-width:1160px;margin:0 auto;padding:0 32px 26px}
+header{padding:28px 0 24px}
+.brand{gap:12px}
+.logo{width:44px;height:44px}
+h1,h2,p{margin:0}
+h1{font-size:22px;line-height:1.3;letter-spacing:-.5px}
+.eyebrow{font-size:10px;font-weight:750;letter-spacing:.18em;color:var(--green)}
+.mode{font-size:13px;color:var(--green);gap:7px;font-weight:600}
+.mode span{background:#e2eae1;border-radius:24px;padding:7px 14px;display:inline-flex;align-items:center;gap:7px}
+.mode svg{width:16px;height:16px}
+main{display:grid;grid-template-columns:minmax(0,1.51fr) minmax(355px,1fr);gap:22px;align-items:start}
+.player{min-width:0;display:flex;flex-direction:column;gap:16px}
+.deck{background:var(--dark);color:#fcfcf1;border-radius:26px;overflow:hidden;padding:28px 32px 24px;position:relative;isolation:isolate}
+.tag{color:var(--lime);font-weight:650;font-size:13px;letter-spacing:.05em}
+.preset{gap:7px;color:#e3f0e6;font-size:13px}
+.preset b{color:#fff;font-family:ui-monospace,monospace;font-size:16px}
+.preset .dot{opacity:.55}
+#title{font-size:13px;font-weight:500;letter-spacing:.035em;color:#b8d6ca}
+.illustration{position:absolute;top:9px;right:23px;width:114px;height:92px;z-index:-1}
+.topcopy{min-height:68px;display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.copy{min-height:127px;margin:14px 0 9px;display:flex;flex-direction:column;justify-content:center}
+#phrase,#prompt{font-size:clamp(21px,2.3vw,28px);font-weight:560;line-height:1.58;letter-spacing:.02em;overflow-wrap:anywhere}
+#phrase{padding:3px 0 12px;text-wrap:pretty}
+#phrase.long,#prompt.long{font-size:21px}
+#prompt{resize:vertical;display:block;background:#0e342d;width:100%;height:133px;min-height:94px;border:1px solid #47736a;border-radius:14px;color:white;padding:13px 17px;caret-color:var(--lime);font-size:23px}
+#prompt:focus{outline:2px solid var(--lime);outline-offset:1px}
+#prompt::placeholder{color:#9cbab0}
+#prompt.long{font-size:18px}
+#editorTools{font-size:12px;color:#c2dbd0;padding:8px 2px 0}
+#editorTools button{color:white;display:inline-flex;align-items:center;gap:4px}
+#editorTools svg{width:15px;height:15px}
+.seek{position:relative;height:66px;margin:0}
+canvas{width:100%;height:100%;display:block}
+#progress{position:absolute;inset:0;appearance:none;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+#progress:disabled{cursor:default}
+.seek:focus-within{outline:1px solid var(--lime);border-radius:5px}
+.time{color:#c4d8d2;font:12px/1.6 ui-monospace,monospace;margin-top:5px;gap:8px}
+#status{font:13px/1.4 -apple-system,"PingFang SC",sans-serif;text-align:center;color:var(--lime)}
+#status.error{color:#ffd3ad}
+.controls{margin-top:20px;gap:10px}
+.transport{gap:13px}
+.icon{width:38px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:12px}
+.icon:hover:not(:disabled),.actions a:hover{background:#ffffff14}
+#toggle{background:var(--lime);color:#183f32;font-weight:700;font-size:16px;gap:8px;justify-content:center;padding:0 20px;min-width:130px;border-radius:28px;min-height:52px}
+#toggle:hover:not(:disabled){background:#e4ffa7}
+#toggle svg{width:20px;height:20px}
+.actions{gap:8px}
+.actions a{display:flex;gap:7px;padding:9px;border-radius:8px;color:#f5fcf7;align-items:center;font-size:13px;text-decoration:none}
+.actions a:not([href]){opacity:.4;pointer-events:none}
+#loop[aria-pressed=true]{color:var(--lime);background:#ffffff1c}
+.extra{margin-top:19px;border-top:1px solid #386259;padding-top:14px;color:#d0e1d9;font-size:13px}
+.extra label{cursor:pointer;gap:7px}
+input[type=checkbox]{accent-color:var(--lime);width:16px;height:16px;margin:0}
+.extra button{color:var(--lime);font-weight:600}
+.extra svg{width:16px;height:16px}
+#bufferPanel{margin:7px 0 13px}
+#bufferPanel .row{gap:5px;flex-wrap:wrap}
+#bufferPanel strong{font-size:13px;font-weight:600;margin-right:6px}
+#bufferPanel button{padding:6px 13px;border-radius:18px;background:#ffffff10;color:#e0eee8;font-size:13px}
+#bufferPanel button[aria-pressed=true]{background:var(--lime);color:var(--ink);font-weight:650}
+#bufferInfo{margin-top:8px;color:#c3ddd2;font-size:12px;min-height:19px}
+.meta,.playlist{background:#fff;border:1px solid var(--line);border-radius:22px;box-shadow:0 2px 5px #20352203}
+.meta{padding:19px 26px 21px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stats div{position:relative}
+.stats div:not(:first-child){padding-left:22px;border-left:1px solid var(--line)}
+.stats span{display:block;font-size:13px;color:var(--dim)}
+.stats b{font-size:25px;line-height:1.4;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.stats small{font-size:13px;font-weight:500;margin-left:3px;color:#52645c}
+#readback{border-top:1px solid var(--line);margin-top:16px;padding-top:15px}
+#readback .row{gap:8px;font-size:13px;font-weight:650;color:var(--green)}
+#language{font-size:11px;font-weight:600;background:#edf4ed;padding:2px 7px;border-radius:6px}
+#transcript{font-size:15px;line-height:1.65;margin-top:6px;overflow-wrap:anywhere}
+#transcript.waiting,.muted{color:var(--dim)}
+#hint{color:var(--dim);font-size:12px;margin-top:6px}
+.playlist{padding:22px 13px 12px;display:flex;flex-direction:column;height:0;min-height:100%;overflow:hidden}
+.list-header{padding:0 10px;gap:4px}
+h2{font-size:20px;letter-spacing:-.025em}
+#count{font-size:13px;color:var(--dim);font-weight:500}
+#auto{font-size:13px;gap:6px;padding:6px 8px;color:var(--green);font-weight:600;border-radius:9px}
+#auto[aria-pressed=true]{background:var(--mint)}
+#auto svg{width:18px;height:18px}
+#filters{padding:16px 6px 13px;border-bottom:1px solid var(--line);gap:5px}
+#filters button{flex:1;white-space:nowrap;font-weight:500;padding:7px 6px;font-size:13px;color:#4e6058;border-radius:18px}
+#filters button[aria-pressed=true]{background:var(--ink);color:white}
+#list{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#d9e1dc transparent;min-height:0;padding:7px 4px 5px;flex:1}
+.sample{width:100%;display:flex;align-items:center;gap:13px;text-align:left;padding:13px 10px;border-radius:13px}
+.sample:hover,#filters button[aria-pressed=false]:hover{background:#f5f7f3}
+.sample[aria-current=true],.sample[aria-current=true]:hover{background:#e4f2e9;color:#115844}
+.sample .num{display:grid;place-items:center;background:#f1f4f0;width:34px;height:34px;border-radius:50%;font:13px ui-monospace,monospace;color:#63736b;flex-shrink:0}
+.sample[aria-current=true] .num{color:#fff;background:var(--green)}
+.sample .num svg{height:17px;width:17px}
+.sample .info{min-width:0;flex:1}
+.sample strong,.sample .sub{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.sample strong{font-size:15px;font-weight:620}
+.sample .sub{font-size:13px;line-height:1.6;color:var(--dim);margin-top:2px}
+.sample[aria-current=true] .sub{color:#476b5d}
+.sample .sec{font:12px ui-monospace,monospace;color:#758078}
+.sample .sec svg{height:17px;width:17px}
+footer{margin-top:19px;color:var(--dim);font-size:12px;line-height:1.8}
+footer details{text-align:right}
+footer summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+footer details[open]{max-width:64%}
+#native{padding:18px 28px;margin:0 auto;max-width:660px}
+#native p{margin:12px 0 4px}
+#native audio{width:100%}
+@media(max-width:1000px){
+.shell{padding:0 22px 24px}
+main{gap:16px;grid-template-columns:minmax(0,1.35fr) minmax(326px,1fr)}
+.deck{padding:23px 22px}
+.illustration{right:14px;width:96px;height:78px}
+.transport{gap:5px}
+.actions{gap:0}
+.actions a span{display:none}
+.controls{gap:4px}
+.meta{padding:18px 21px}
+.stats div:not(:first-child){padding-left:14px}
+}
+@media(max-width:795px){
+.shell{max-width:635px;padding:0 16px 22px}
+header{padding:20px 2px 18px}
+main{grid-template-columns:1fr}
+h1{font-size:19px}
+.mode span{padding:6px 10px}
+.player{gap:12px}
+.copy{min-height:106px;margin:10px 0 6px}
+.playlist{height:auto;min-height:0}
+#list{overflow:visible}
+footer.row{flex-direction:column;align-items:flex-start;gap:4px}
+footer details,footer details[open]{max-width:100%;text-align:left}
+.illustration{right:20px}
+.deck{border-radius:21px}
+.seek{height:55px}
+#phrase,#prompt{font-size:22px}
+#phrase.long,#prompt.long{font-size:18px}
+#prompt{height:129px;font-size:20px}
+#toggle{min-width:108px;padding:0 16px;min-height:48px;font-size:15px}
+.controls{margin-top:14px}
+}
+@media(max-width:450px){
+#bufferPanel button{padding:6px 9px;font-size:12px}
+#bufferPanel strong{margin-right:1px;font-size:12px}
+.shell{padding:0 12px 18px}
+.logo{width:37px;height:37px}
+.brand{gap:9px}
+h1{font-size:18px}
+.eyebrow{font-size:9px}
+.mode{font-size:12px}
+.deck{padding:19px 17px}
+.topcopy{min-height:57px}
+.illustration{height:73px;top:5px;right:10px;width:90px}
+#title{font-size:12px}
+.icon{width:33px}
+.transport{gap:3px}
+.extra{font-size:12px;gap:5px}
+.stats{gap:6px}
+.stats div:not(:first-child){padding-left:10px}
+.stats b{font-size:22px}
+.stats span{font-size:12px}
+.meta{border-radius:18px;padding:15px 16px}
+#readback{padding-top:12px;margin-top:12px}
+#transcript{font-size:14px}
+.playlist{padding:15px 8px 8px;border-radius:18px}
+#filters{padding:12px 5px;gap:2px}
+}
+@media(max-width:360px){
+#bufferPanel button{padding:6px}
+.mode span{padding:5px 7px}
+.mode svg{display:none}
+.deck{padding:17px 13px}
+.preset{font-size:12px}
+.illustration{width:73px}
+#toggle{font-size:14px;min-width:99px;padding:0 9px;gap:4px}
+.icon{width:30px}
+#filters button{padding:6px 3px}
+.extra{flex-wrap:wrap}
+.stats b{font-size:20px}
+.stats span{font-size:11px}
+.stats div:not(:first-child){padding-left:6px}
+}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+ <defs>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8a1.4 1.4 0 012.1-1.2l12 7.2a1.4 1.4 0 010 2.4l-12 7.2A1.4 1.4 0 017 19.2Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.2"/><rect x="14" y="4" width="5" height="16" rx="1.2"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><rect x="4" y="4" width="3" height="16" rx="1"/><path d="M7 12 19 4a1 1 0 011.5.9v14.2a1 1 0 01-1.5.9Z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><use href="#i-prev" transform="rotate(180 12 12)"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><path d="M18 2l3 3-3 3M21 5H8a5 5 0 00-5 5m3 12-3-3 3-3M3 19h13a5 5 0 005-5"/><path d="m11 10 1.5-1v6"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 5h18M3 12h9M3 19h9"/><path d="m16 10 6 5-6 5Z" fill="currentColor" stroke-width="1.3"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 9v6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6m6 0a8.5 8.5 0 10-.7 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+ </defs>
+</svg>
+<div class="shell">
+ <header class="row spread">
+  <div class="brand row">
+   <svg viewBox="0 0 48 48" class="logo" aria-hidden="true">
+    <rect width="48" height="48" rx="15" stroke="none" fill="#143e35"/>
+    <path d="M9 24V12q0-3 3-1l8 6q4-1 8 0l8-6q3-2 3 1v12c6 21-36 21-30 0Z" fill="#d4f58d" stroke="none"/>
+    <path d="M17 24v2m14-2v2M20 30q2 3 4 0 2 3 4 0" stroke="#143e35" stroke-width="2.5"/>
+   </svg>
+   <div><div class="eyebrow">CATMAN VOICE</div><h1>小貓人 · 粤语试听室</h1></div>
+  </div>
+  <div class="mode row"><span><svg><use href="#i-wave"/></svg><b id="mode">粤语原音</b></span></div>
+ </header>
+ <div id="native"><!--NATIVE--></div>
+ <div id="guide" hidden>
+  <p>这是试听页模板。要输入自己的句子，请先启动本机试听服务，再<a href="http://127.0.0.1:8770/">打开在线合成页</a>。</p>
+  <p>已有导出的样本时，可直接打开<a href="../data/voice-preview/index.html">离线试听页</a>。</p>
+ </div>
+ <main id="app" hidden>
+  <section class="player" aria-label="当前音频">
+   <div class="deck">
+    <svg class="illustration" viewBox="0 0 126 100" aria-hidden="true">
+     <g transform="rotate(6 63 53)" stroke="#123e36" stroke-width="2.6">
+      <path d="M23 64C16 1 103 1 101 64" fill="none" stroke="#8eb6a4" stroke-width="7"/>
+      <path d="M30 52 33 24q1-7 6-2l14 12q10-2 18 0l16-13q6-5 6 3l2 28c10 17-3 33-32 33S20 69 30 52Z" fill="#ffe6c9"/>
+      <path fill="#f19c79" stroke="none" d="m38 30-2 14 10-7Zm49-1 2 14-10-7Z"/>
+      <g fill="#ffad70"><rect x="16" y="47" width="16" height="26" rx="7"/><rect x="94" y="47" width="16" height="26" rx="7"/></g>
+      <path d="M44 55q4-6 9 0m19 0q4-6 9 0m-25 9q3 6 7 0 4 6 7 0m-9-4h4l-2 2Z"/>
+      <path d="M40 62h6m33 0h6" stroke="#f6a67a" stroke-width="4"/>
+     </g>
+     <path d="M8 29v10M3 34h10m96-16v12m-6-6h12m-5 55v8m-4-4h8" stroke="#d4f58d" stroke-width="2.5"/>
+    </svg>
+    <div class="topcopy">
+     <div class="preset row"><b>ko-f</b><span class="dot">/</span><span class="tag">POKKA 1.1 Q8</span><span class="dot">·</span>粤语女声</div>
+     <div id="title"></div>
+    </div>
+    <div class="copy" lang="zh-HK">
+     <p id="phrase"></p>
+     <textarea id="prompt" hidden placeholder="输入一句想听的粤语…" maxlength="300" aria-label="输入想听的粤语" spellcheck="false"></textarea>
+     <div id="editorTools" class="row spread" lang="zh-Hans" hidden>
+      <span id="length"></span><button id="clear"><svg><use href="#i-close"/></svg>清空</button>
+     </div>
+    </div>
+    <div id="bufferPanel" hidden>
+     <div class="row" role="group" aria-label="起播缓冲">
+      <strong>起播缓冲</strong>
+      <button data-ms="0" aria-pressed="true">首包即播</button>
+      <button data-ms="50" aria-pressed="false">50 ms</button>
+      <button data-ms="100" aria-pressed="false">100 ms</button>
+     </div>
+     <p id="bufferInfo"></p>
+    </div>
+    <div class="seek">
+     <canvas id="wave" aria-hidden="true"></canvas>
+     <input id="progress" type="range" min="0" max="1000" value="0" aria-label="调整播放进度">
+    </div>
+    <div class="row spread time"><span id="elapsed">0:00</span><span role="status" id="status"></span><span id="duration">0:00</span></div>
+    <div class="controls row spread">
+     <div class="transport row">
+      <button id="prev" class="icon" aria-label="上一句" title="上一句"><svg class="solid"><use href="#i-prev"/></svg></button>
+      <button id="toggle" class="row"><svg class="solid"><use href="#i-play"/></svg><span>播放</span></button>
+      <button id="next" class="icon" aria-label="下一句" title="下一句"><svg class="solid"><use href="#i-next"/></svg></button>
+     </div>
+     <div class="actions row">
+      <button class="icon" id="loop" aria-label="单句循环" aria-pressed="false" title="单句循环"><svg><use href="#i-loop"/></svg></button>
+      <a id="download" aria-label="下载本句 WAV" title="下载本句 WAV" download="catman.wav"><svg><use href="#i-save"/></svg><span>下载 WAV</span></a>
+     </div>
+    </div>
+    <div class="extra row spread" id="extra" hidden>
+     <label class="row"><input type="checkbox" id="check" checked>合成后用 SenseVoice 回听</label>
+     <button id="again" class="row"><svg><use href="#i-refresh"/></svg>重新合成</button>
+    </div>
+   </div>
+   <div class="meta">
+    <div class="stats">
+     <div title="从本机提交文本到攒够选定时长的音频，按客户端到包时刻计算"><span>首段可播放</span><b id="start">—</b><small>ms</small></div>
+     <div title="从提交文本到收齐整句，含网络时间"><span>合成耗时</span><b id="total">—</b><small>秒</small></div>
+     <div title="合成耗时除以音频时长，越小越快"><span>实时率 RTF</span><b id="rtf">—</b></div>
+    </div>
+    <div id="readback">
+     <div class="row">SenseVoice 回听 <span id="language" hidden></span></div>
+     <p id="transcript"></p>
+     <p id="hint">识别结果仅供对照，请以实际听感判断发音。</p>
+    </div>
+   </div>
+  </section>
+  <aside class="playlist">
+   <div class="list-header row spread">
+    <h2>试听清单 <span id="count"></span></h2>
+    <button id="auto" aria-pressed="false" class="row"><svg><use href="#i-list"/></svg><span>连续播放</span></button>
+   </div>
+   <nav id="filters" class="row" aria-label="筛选例句"></nav>
+   <div id="list"></div>
+  </aside>
+ </main>
+ <footer class="row spread">
+  <div id="note">AI 合成语音 · 16 kHz 单声道 · PCM 16 位</div>
+  <details><summary>音色来源与署名</summary>
+   Pokka 的 ko-f 预设来自 Yuma Koizumi 等人的
+   <a href="https://huggingface.co/datasets/google/fleurs-r" target="_blank" rel="noopener noreferrer">FLEURS-R</a>（Google，ko_kr/dev/5195074686645163779.wav，说话人 1572，
+   <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>）。使用该预设合成粤语并重采样。
+  </details>
+ </footer>
+</div>
+<script id="samples" type="application/json">/*SAMPLES*/</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const catalog = $('samples').textContent.trim();
+const samples = catalog.startsWith('[') ? JSON.parse(catalog) : [];
+const native = Array.from($('native').querySelectorAll('audio'));
+const live = !native.length;
+const rate = 16000;
+const AudioEngine = window.AudioContext || window.webkitAudioContext;
+const stamp = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const number = i => String(i + 1).padStart(2, '0');
+const unpack = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const icon = id => '<svg class="solid"><use href="#i-' + id + '"/></svg>';
+const toggled = el => el.getAttribute('aria-pressed') === 'true';
+const toggle = (el, on) => el.setAttribute('aria-pressed', String(on));
+let current = samples[0], filter = '全部', offset = 0, job = null, ctx, pending = null;
+let display = null, message = '', frame;
+let bufferMs = 0;
+const bufferButtons = document.querySelectorAll('#bufferPanel button');
+const visible = () => samples.filter(s => filter === '全部' || s.cat === filter);
+
+// 本页的 WAV 只含标准的 44 字节头与服务端原始 PCM。回放与下载共用相同样本。
+function prepare(item, pcm) {
+  item.pcm = pcm;
+  item.seconds = pcm.length / rate;
+  item.peaks = peaks(pcm);
+}
+function waveBlob(pcm) {
+  const header = new DataView(new ArrayBuffer(44));
+  const label = (i, s) => [...s].forEach((c, j) => header.setUint8(i + j, c.charCodeAt(0)));
+  const u16 = (i, n) => header.setUint16(i, n, true);
+  const u32 = (i, n) => header.setUint32(i, n, true);
+  label(0,'RIFF'); u32(4, 36 + pcm.byteLength); label(8,'WAVEfmt '); u32(16,16);
+  u16(20,1); u16(22,1); u32(24,rate); u32(28,rate * 2); u16(32,2); u16(34,16);
+  label(36,'data'); u32(40,pcm.byteLength);
+  return new Blob([header.buffer, pcm], {type:'audio/wav'});
+}
+samples.forEach((item, i) => {
+  item.i = i;
+  if (!live) {
+    const wav = unpack(native[i].getAttribute('src').split(',')[1]);
+    prepare(item, new Int16Array(wav.buffer, 44));
+  }
+});
+
+function peaks(pcm) {
+  const out = new Float32Array(128);
+  for (let i = 0; i < pcm.length; i++) {
+    const n = Math.floor(i * out.length / pcm.length);
+    out[n] = Math.max(out[n], Math.abs(pcm[i]));
+  }
+  const max = Math.max(1, ...out);
+  return out.map(v => Math.sqrt(v / max));
+}
+function draw(ratio, values) {
+  const c = $('wave'), scale = Math.min(devicePixelRatio || 1, 3);
+  const w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return;
+  if (c.width !== Math.round(w * scale) || c.height !== Math.round(h * scale)) {
+    c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  }
+  const g = c.getContext('2d');
+  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const n = Math.min(128, Math.floor(w / 5)), step = w / n;
+  g.lineWidth = Math.min(3, step * .58); g.lineCap = 'round';
+  for (let i = 0; i < n; ++i) {
+    const x = (i + .5) * step;
+    const v = values ? values[Math.floor(i * values.length / n)] : 0;
+    const y = Math.max(.65, (h / 2 - 2) * v);
+    g.strokeStyle = x <= ratio * w ? '#d4f58d' : values ? '#83ab9f' : '#52796d';
+    g.beginPath(); g.moveTo(x, h / 2 - y); g.lineTo(x, h / 2 + y); g.stroke();
+  }
+}
+// 同一次合成只保存一份 PCM。用收到每包的时刻重建连续音频区间，空档由播放排程保留。
+// at / from / to 均以采样点表示，避免浮点累计误差被当成停顿。
+function playout(item) {
+  const spans = [];
+  let count = 0, maxGap = 0;
+  const threshold = bufferMs * rate / 1000;
+  for (const [ms, size] of item.packets) {
+    const from = count;
+    count += size;
+    const last = spans[spans.length - 1];
+    const at = Math.round(ms * rate / 1000);
+    if (!last) {
+      if (count >= threshold) spans.push({at, from:0, to:count});
+      continue;
+    }
+    const gap = at - (last.at + last.to - last.from);
+    if (gap > 0) {
+      maxGap = Math.max(maxGap, gap);
+      spans.push({at, from, to:count});
+    } else last.to = count;
+  }
+  if (!spans.length) spans.push({at:Math.round(item.total_ms * rate / 1000), from:0, to:count});
+  return {spans, start:Math.round(spans[0].at * 1000 / rate), maxGap:Math.round(maxGap * 1000 / rate)};
+}
+function position() {
+  if (!job || !job.started) return offset;
+  const now = ctx.currentTime;
+  for (let i = job.timeline.length - 1; i >= 0; i--) {
+    const part = job.timeline[i];
+    if (part.at <= now) return part.from + Math.min(now - part.at, part.duration);
+  }
+  return offset;
+}
+function paint() {
+  const elapsed = position(), total = current.seconds || 0;
+  $('elapsed').textContent = stamp(elapsed);
+  $('duration').textContent = total ? stamp(total) : '–:––';
+  const ratio = total ? elapsed / total : 0;
+  $('progress').value = Math.round(1000 * ratio);
+  draw(ratio, current.peaks || job?.peaks);
+}
+function tick() {
+  paint();
+  if (job) frame = requestAnimationFrame(tick);
+}
+function list() {
+  const items = visible();
+  $('count').textContent = items.length + ' 句';
+  $('list').replaceChildren(...items.map(item => {
+    const b = document.createElement('button');
+    b.className = 'sample';
+    b.setAttribute('aria-current', String(current === item));
+    b.innerHTML = '<span class="num"></span><span class="info"><strong></strong><span class="sub" lang="zh-HK"></span></span><span class="sec"></span>';
+    const num = b.querySelector('.num');
+    if (current === item) num.innerHTML = icon(job ? (item.pcm ? 'pause' : 'stop') : 'play');
+    else num.textContent = number(item.i);
+    b.querySelector('strong').textContent = item.title;
+    b.querySelector('.sub').textContent = item.text;
+    b.querySelector('.sec').textContent = item.seconds ? stamp(item.seconds) : '›';
+    b.onclick = () => {
+      if (item === current) playPause();
+      else choose(item, true);
+    };
+    return b;
+  }));
+}
+function refresh() {
+  const ready = !!current.pcm, custom = current.i === undefined;
+  const plan = current.packets ? playout(current) : null;
+  $('bufferPanel').hidden = !live && !plan;
+  for (const btn of bufferButtons) {
+    toggle(btn, Number(btn.dataset.ms) === bufferMs);
+    btn.disabled = !!job && !ready;
+  }
+  if (plan) {
+    const first = Math.round(current.packets[0][1] * 1000 / rate);
+    const gaps = plan.spans.length - 1;
+    $('bufferInfo').textContent = '首包 ' + first + ' ms · ' +
+      (gaps ? '预计 ' + gaps + ' 处空档，最长 ' + plan.maxGap + ' ms' : '预计无空档') +
+      ' · 切换档位对比同一次合成';
+  } else {
+    $('bufferInfo').textContent = '先合成一句，再切换档位，按相同到包时间对比。';
+  }
+  $('title').textContent = custom ? '自定义文稿' : number(current.i) + '  ·  ' + current.cat + '  /  ' + current.title;
+  $('length').textContent = Array.from(current.text).length + ' / 300 字';
+  $('prompt').classList.toggle('long', current.text.length > 35);
+  $('phrase').classList.toggle('long', current.text.length > 38);
+  $('toggle').querySelector('use').setAttribute('href', '#i-' + (job ? (ready ? 'pause' : 'stop') : 'play'));
+  $('toggle').querySelector('span').textContent = job ? (ready ? '暂停' : '停止') :
+    !ready ? '合成并播放' : offset ? '继续播放' : plan ? '时序回放' : '播放';
+  $('toggle').disabled = !job && !/[\p{L}\p{N}]/u.test(current.text);
+  $('again').disabled = !ready;
+  $('check').disabled = !!job && !ready;
+  $('progress').disabled = !ready;
+  $('status').textContent = message || (job ? job.replay ? '按到包时间回放' :
+    ready ? '正在播放' : job.started ? '边合成边播放' : '正在合成…' :
+    offset ? '已暂停' : live && !ready ? '可直接编辑上方文字' : '');
+  $('status').classList.toggle('error', !!message);
+  if (display !== current.pcm) {
+    if ($('download').hasAttribute('href')) URL.revokeObjectURL($('download').href);
+    $('download').removeAttribute('href');
+    display = current.pcm;
+    if (ready) {
+      $('download').href = URL.createObjectURL(waveBlob(current.pcm));
+      $('download').download = 'catman-ko-f-' + (custom ? 'custom' : number(current.i)) + '.wav';
+    }
+  }
+  $('start').textContent = plan ? plan.start : current.play_ms != null ? Math.round(current.play_ms) : '—';
+  $('total').textContent = ready ? (current.total_ms / 1000).toFixed(2) : '—';
+  $('rtf').textContent = ready ? (current.total_ms / 1000 / current.seconds).toFixed(2) : '—';
+  $('language').hidden = !current.lid;
+  $('language').textContent = ({yue:'粤语', zh:'普通话', en:'英语'})[current.lid] || current.lid || '';
+  $('transcript').classList.toggle('waiting', !current.asr);
+  $('transcript').textContent = current.asr || (current.asr_error ? '回听暂时不可用，仍可播放原音。' :
+    current.asr === '' ? '未识别出文字。' : current.checking ? '正在识别…' :
+    ready || !$('check').checked ? '本句未回听。' : '合成后会在这里显示转写。');
+  $('hint').hidden = !current.asr;
+  list();
+  paint();
+}
+function choose(item, play) {
+  halt();
+  current = item; offset = 0; message = '';
+  $('phrase').textContent = item.text;
+  $('prompt').value = item.text;
+  refresh();
+  if (play) launch();
+}
+function step(delta, wrap = true) {
+  const items = visible(), at = items.indexOf(current);
+  if (at < 0 && !wrap) return;
+  const next = at < 0 ? 0 : at + delta;
+  if (!wrap && next >= items.length) {
+    toggle($('auto'), false); refresh(); return;
+  }
+  choose(items[(next + items.length) % items.length], true);
+  const b = $('list').querySelector('[aria-current="true"]');
+  if (b && $('list').scrollHeight > $('list').clientHeight) {
+    const top = b.getBoundingClientRect().top - $('list').getBoundingClientRect().top;
+    if (top < 0 || top + b.offsetHeight > $('list').clientHeight) $('list').scrollTop += top;
+  }
+}
+
+// 每一轮持有自己的请求与音源。换句时停止已排队的声音，迟到的包也不能串到下一句。
+function halt(pause = false) {
+  if (job) {
+    offset = pause && current.pcm ? position() : 0;
+    const last = job;
+    job = null;
+    for (const source of last.sources) source.stop();
+  }
+  cancelAnimationFrame(frame);
+  if (pending && !(pause && current.pcm)) {
+    pending.abort(); pending = null;
+    current.checking = false;
+  }
+}
+function ended(turn) {
+  if (turn !== job || turn.sources.size || !current.pcm) return;
+  job = null; offset = 0; cancelAnimationFrame(frame);
+  if (toggled($('loop'))) launch();
+  else if (toggled($('auto')) && current.i !== undefined) step(1, false);
+  else refresh();
+}
+function enqueue(turn, pcm, scheduled) {
+  const buffer = ctx.createBuffer(1, pcm.length, rate), data = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  const when = scheduled ?? Math.max(turn.next, ctx.currentTime + .015);
+  if (!turn.started) turn.started = when;
+  turn.timeline.push({at:when, from:turn.length, duration:buffer.duration});
+  turn.next = when + buffer.duration;
+  turn.length += buffer.duration;
+  turn.sources.add(source);
+  source.onended = () => { turn.sources.delete(source); ended(turn); };
+  source.start(when);
+}
+function pack(parts, count) {
+  const all = new Int16Array(count);
+  let at = 0;
+  for (const part of parts) { all.set(part, at); at += part.length; }
+  return all;
+}
+async function generate(turn) {
+  const controller = new AbortController();
+  pending = controller;
+  const item = current, check = $('check').checked;
+  const request = {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:item.text, check}), signal:controller.signal, redirect:'error'
+  };
+  // 浏览器关闭上一条流与发出下一条请求可能交错。只有本地还没接单的 409 才短暂让行。
+  let response = await fetch('/synthesize', request);
+  for (const ms of [50, 100, 200, 350]) {
+    if (response.status !== 409) break;
+    await new Promise(resolve => setTimeout(resolve, ms));
+    if (pending !== controller) return;
+    response = await fetch('/synthesize', request);
+  }
+  if (!response.ok) throw new Error(response.status === 409 ? 'busy' : response.status === 400 ? 'invalid' : 'unavailable');
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let rest = '', count = 0;
+  const parts = [], packets = [];
+  while (true) {
+    const packet = await reader.read();
+    if (pending !== controller) return;
+    if (packet.done) break;
+    const lines = (rest + decoder.decode(packet.value, {stream:true})).split('\n');
+    rest = lines.pop();
+    for (const line of lines) {
+      const data = JSON.parse(line);
+      if (data.error) throw new Error(data.error);
+      if (data.pcm) {
+        const part = new Int16Array(unpack(data.pcm).buffer);
+        if (turn !== job || count + part.length > 60 * rate) throw new Error('invalid');
+        count += part.length; parts.push(part);
+        packets.push([data.at_ms, part.length]);
+        if (turn.started) enqueue(turn, part);
+        else if (count >= bufferMs * rate / 1000) enqueue(turn, pack(parts, count));
+        turn.peaks = peaks(part);
+        if (turn.timeline.length === 1) refresh();
+      } else if ('samples' in data) {
+        if (!count || count !== data.samples) throw new Error('invalid');
+        prepare(item, pack(parts, count));
+        if (!turn.started) enqueue(turn, item.pcm);
+        if (packets.every(([ms]) => Number.isFinite(ms))) item.packets = packets;
+        Object.assign(item, data, {checking:check});
+        refresh(); ended(turn);
+      } else if (item.pcm && ('asr' in data || data.asr_error)) {
+        Object.assign(item, data, {checking:false}); refresh();
+      }
+    }
+  }
+  if (!item.pcm || rest) throw new Error('unavailable');
+  if (item.checking) { item.checking = false; item.asr_error = true; refresh(); }
+  if (pending === controller) pending = null;
+}
+async function launch() {
+  if (job || $('toggle').disabled) return;
+  message = '';
+  const turn = job = {started:0, next:0, length:offset, sources:new Set(), timeline:[], replay:!!current.packets};
+  refresh(); tick();
+  try {
+    if (!ctx) ctx = new AudioEngine();
+    await ctx.resume();
+    if (job !== turn) return;
+    if (current.pcm) {
+      const start = Math.min(current.pcm.length - 1, Math.round(offset * rate));
+      if (current.packets) {
+        // 从头对比时保留首包等待，拖动进度或暂停恢复时从指定位置立即续播。
+        const {spans} = playout(current);
+        const base = ctx.currentTime + .015;
+        let skip = 0;
+        for (const s of spans) {
+          if (s.to <= start) continue;
+          const from = Math.max(s.from, start);
+          const at = s.at + from - s.from;
+          if (!turn.started && start > 0) skip = at;
+          enqueue(turn, current.pcm.subarray(from, s.to), base + (at - skip) / rate);
+        }
+      } else enqueue(turn, current.pcm.subarray(start));
+    } else {
+      await generate(turn);
+    }
+  } catch (err) {
+    if (turn !== job || err.name === 'AbortError') return;
+    halt(); offset = 0;
+    message = ({busy:'服务忙，请稍后重试', auth:'鉴权失败，请检查令牌', invalid:'请检查文稿或音频格式',
+      rejected:'服务未接受请求，请检查文稿或音色', unavailable:'暂时连不上语音服务，请重试'})[err.message]
+      || (live ? '播放失败，请检查试听服务' : '请在浏览器打开或下载 WAV 试听');
+    toggle($('auto'), false); refresh();
+  }
+}
+function playPause() {
+  if (job) { halt(true); refresh(); } else launch();
+}
+function changeText() {
+  halt(); offset = 0; message = '';
+  current = {text:$('prompt').value};
+  toggle($('auto'), false); refresh();
+}
+$('toggle').onclick = playPause;
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('check').onchange = refresh;
+for (const btn of bufferButtons) {
+  btn.onclick = () => {
+    if (Number(btn.dataset.ms) === bufferMs) return;
+    halt(true); offset = 0; message = '';
+    bufferMs = Number(btn.dataset.ms);
+    toggle($('auto'), false);
+    refresh();
+    if (current.packets) launch();
+  };
+}
+$('clear').onclick = () => { $('prompt').value = ''; changeText(); $('prompt').focus(); };
+$('prompt').oninput = changeText;
+$('prompt').onkeydown = e => {
+  if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); playPause(); }
+};
+$('again').onclick = () => {
+  halt(); offset = 0;
+  for (const key of ['pcm','seconds','peaks','packets','play_ms','total_ms','asr','lid','checking','asr_error']) delete current[key];
+  refresh(); launch();
+};
+$('progress').oninput = () => {
+  if (!current.pcm) return;
+  const playing = !!job, fraction = Number($('progress').value) / 1000;
+  halt(true); offset = Math.min(.999, fraction) * current.seconds;
+  if (playing) launch(); else refresh();
+};
+$('loop').onclick = () => { toggle($('loop'), !toggled($('loop'))); toggle($('auto'), false); };
+$('auto').onclick = () => {
+  const active = !toggled($('auto'));
+  toggle($('auto'), active); toggle($('loop'), false);
+  if (active) {
+    if (!visible().includes(current)) choose(visible()[0], true);
+    else if (!job) launch();
+  }
+};
+for (const name of ['全部', ...new Set(samples.map(s => s.cat))]) {
+  const b = document.createElement('button');
+  b.textContent = name; toggle(b, name === filter);
+  b.onclick = () => {
+    filter = name;
+    for (const btn of $('filters').children) toggle(btn, btn === b);
+    toggle($('auto'), false);
+    list(); $('list').scrollTop = 0;
+  };
+  $('filters').append(b);
+}
+$('mode').textContent = live ? '在线合成' : '离线试听';
+$('prompt').hidden = $('editorTools').hidden = $('extra').hidden = !live;
+$('phrase').hidden = live;
+if (live) $('note').textContent = '文稿仅发往 Voice 服务 · 不录音 · 16 kHz 单声道';
+if (!samples.length) {
+  $('guide').hidden = false;
+  $('mode').textContent = '试听模板';
+} else if (AudioEngine) {
+  $('app').hidden = false;
+  const selection = Number(new URLSearchParams(location.search).get('sample'));
+  choose(samples[selection - 1] || samples[0], false);
+  $('native').hidden = true;
+  window.addEventListener('resize', paint);
+  window.addEventListener('pagehide', () => { halt(); refresh(); });
+} else if (live) {
+  $('native').textContent = '当前浏览器不支持 Web Audio，请换用新版浏览器。';
+}
+</script>
+</body>
+</html>

@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 AudioCallback = Callable[[np.ndarray], None]
-_BUFFER = SAMPLE_RATE // 10  # 开始播放前攒够 100 ms，短句收到 done 就放出尾块
 _CANCEL_TIMEOUT = 0.5
 
 
@@ -70,12 +69,13 @@ class _Reply:
         self.cfg = cfg
         self.auth = auth
         self.play = play
+        self.start_bytes = 2 * (cfg.startup_buffer_ms * SAMPLE_RATE // 1000)
         self.pcm = bytearray()
         self.sent = 0
         self.started = self.finished = False
 
     def emit(self) -> None:
-        if self.play and (self.sent or self.finished or len(self.pcm) >= 2 * _BUFFER):
+        if self.play and (self.sent or self.finished or len(self.pcm) >= self.start_bytes):
             if len(self.pcm) > self.sent:
                 # 独立的底层数据，不能让已入队的数组引用还要扩展的 bytearray。
                 part = self.pcm[self.sent :]

@@ -28,7 +28,7 @@ docker compose exec -T pokka python probe.py '早晨呀！' '聽日朝早可能�
 ssh user@your-vps 'cd ~/catman-voice/deploy/pokka && docker compose exec -T pokka python probe.py' > demo.wav
 ```
 
-设备端默认仍用 Edge。在安装了 `catman-io[remote]` 的设备上，将下列配置合并到 `config.yaml`，使用本机服务或 SSH 隧道试音。公网连接请改成受信的 HTTPS 直连地址。也可同时配置 [Voice 统一发现](../voice/README.md#统一发现)。服务没有托管网页，浏览器直接访问 WebSocket 路径不能试听。
+设备端默认仍用 Edge。在安装了 `catman-io[remote]` 的设备上，将下列配置合并到 `config.yaml`，使用本机服务或 SSH 隧道试音。公网连接请改成受信的 HTTPS 直连地址。也可同时配置 [Voice 统一发现](../voice/README.md#统一发现)。服务没有托管网页，浏览器直接访问 WebSocket 路径不能试听。已有统一发现入口时，可在开发机启动[浏览器试听页](../voice/README.md#浏览器试听)。
 
 ```yaml
 tts:
@@ -46,7 +46,9 @@ export CATMAN_IO_TTS_TOKEN_FILE=/mnt/usb/catman-io/tts.token
 catman-io say -c config.yaml -o demo.wav '早晨呀！要計幾耐呀？'
 ```
 
-默认等待第一个非空音频包最多 2 秒，后续每包和结束事件最多 2 秒，可分别用 `tts.remote.first_audio_timeout` 和 `tts.remote.packet_timeout` 调整。`tts.timeout` 默认 10 秒，限制单句总耗时。客户端先攒够约 100 ms 音频再起播，短句收到 `done` 就放出剩余音频。设备缓存不保存该路的对话语音。
+默认等待第一个非空音频包最多 2 秒，后续每包和结束事件最多 2 秒，可分别用 `tts.remote.first_audio_timeout` 和 `tts.remote.packet_timeout` 调整。`tts.timeout` 默认 10 秒，限制单句总耗时。设备缓存不保存该路的对话语音。
+
+`tts.remote.startup_buffer_ms` 控制句首缓冲，默认攒够 100 ms 的音频即起播，设为 `0` 可首包即播。缓冲按收到的音频时长计算，不额外等待。起播后逐包播放，短句未攒够时收到 `done` 就播放。
 
 默认不向 Edge 转发文本。显式启用 `fallback_to_edge` 时需要额外安装 `[tts]`，仅在本句尚未提交给播放器且发生超时、掉线、服务忙等暂时故障时尝试 Edge。鉴权失败、协议错误、打断和已经开始播放的半句都不会从头重播。合成故障不会重新调用动作。
 

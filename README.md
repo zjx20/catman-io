@@ -104,6 +104,7 @@ catman-io run -c config.remote.yaml
 [同时启动 SenseVoice 和 Pokka](deploy/voice/README.md)。两个服务分容器运行，默认端口分别为 8767 和 8768。
 
 Pokka 使用粤语 `yue` 和女声 `ko-f`，按包返回 16 kHz 单声道音频。见[部署、生成试听 WAV 和 WebSocket 协议](deploy/pokka/README.md)。
+已有 Voice 统一发现入口时，可以在开发机[输入文字试听、用 SenseVoice 回听或导出离线 HTML](deploy/voice/README.md#浏览器试听)。
 设备上设 `tts.backend: remote` 后，规则、闹钟和 Live 回复都通过同一条合成长连接逐句播报。
 可以单独配置 `tts.remote.url`，也可以用[统一发现配置](config.voice.yaml)让设备通过一个受信网关取得两条直连地址。
 后者需要网关实现 [Voice 发现协议](deploy/voice/README.md#统一发现)。默认仍用 Edge。

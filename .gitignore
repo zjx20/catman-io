@@ -10,6 +10,7 @@ dist/
 .mypy_cache/
 *.log
 .env
+/cnb-asr-service-endpoint-and-token.env
 gemini-aistudio-apikey.txt
 memory.jsonl
 history.jsonl

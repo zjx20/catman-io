@@ -17,6 +17,7 @@ tts:
   remote:
     lang: yue
     voice: ""                # 服务端默认音色，随附 Pokka 为 ko-f
+    startup_buffer_ms: 100   # 0 表示首包即播，网络抖动时可能听到停顿
     fallback_to_edge: false  # 开启后，出声前暂时不可用时可将此句文本发给 Edge
 api:
   enabled: false

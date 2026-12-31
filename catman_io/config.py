@@ -248,12 +248,15 @@ class RemoteTtsConfig:
     first_audio_timeout: float = 2.0
     packet_timeout: float = 2.0
     fallback_to_edge: bool = False  # 仅在未出声且远端暂不可用时，允许把回复文本发给 Edge
+    startup_buffer_ms: int = 100  # 只在句首等到有这么长的音频，0 表示首包即播
 
     def __post_init__(self) -> None:
         if not self.token_env or not self.lang.strip():
             raise ConfigError("tts.remote requires token_env and lang")
         if not (0 < self.first_audio_timeout <= 60 and 0 < self.packet_timeout <= 60):
             raise ConfigError("invalid tts.remote.first_audio_timeout or packet_timeout")
+        if type(self.startup_buffer_ms) is not int or not 0 <= self.startup_buffer_ms <= 60000:
+            raise ConfigError("tts.remote.startup_buffer_ms must be an integer between 0 and 60000")
 
 
 @dataclass

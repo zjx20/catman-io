@@ -12,7 +12,7 @@ from aiohttp import WSMsgType, web
 
 from catman_io import voice_transport
 from catman_io.asr import Transcript
-from catman_io.config import ConfigError
+from catman_io.config import Config, ConfigError
 from catman_io.dialog import ReplyDone, ReplyStarted, Turn, TurnFailed
 from catman_io.pipeline import VoicePipeline
 from catman_io.tts import StreamingSynthesizer, create_synthesizer
@@ -91,6 +91,54 @@ async def start(ws, key, **fields):
 
 async def done(ws, key, samples=len(PCM)):
     await ws.send_json({"op": "done", "id": key, "samples": samples})
+
+
+@pytest.mark.parametrize(
+    ("ms", "sizes"),
+    [(0, [490, 310, 800, 20]), (50, [800, 800, 20]), (100, [1600, 20]), (200, [1620])],
+)
+def test_startup_buffer_only_gates_the_first_callback(ms, sizes):
+    async def script(ws, msg):
+        assert "startup_buffer_ms" not in msg
+        await start(ws, msg["id"])
+        for n in (490, 310, 800, 20):
+            await ws.send_bytes(PCM[:n].tobytes())
+        await done(ws, msg["id"], 1620)
+
+    with client(script) as (tts, _):
+        assert tts.cfg.remote.startup_buffer_ms == 100
+        tts.cfg.remote.startup_buffer_ms = ms
+        for _ in range(2):
+            played = []
+            audio = tts.synthesize(TEXT, on_audio=played.append)
+            assert [len(part) for part in played] == sizes
+            np.testing.assert_array_equal(np.concatenate(played), audio)
+
+
+def test_immediate_playback_prevents_edge_after_partial_audio():
+    async def script(ws, msg):
+        await start(ws, msg["id"])
+        await ws.send_bytes(PCM[:490].tobytes())
+        await ws.send_json({"op": "error", "id": msg["id"], "code": "inference_failed"})
+
+    with client(script, fallback=True) as (tts, _):
+        tts.cfg.remote.startup_buffer_ms = 0
+        played = []
+        with pytest.raises(RemoteUnavailable):
+            tts.synthesize(TEXT, on_audio=played.append)
+        assert [len(part) for part in played] == [490]
+        tts.fallback.synthesize_async.assert_not_awaited()
+
+
+def test_remote_tts_startup_buffer_config(tmp_path):
+    path = tmp_path / "config.yaml"
+    for value in ("0", "50", "100", "-1", "false", "1.5", "60001"):
+        path.write_text(f"tts:\n  remote:\n    startup_buffer_ms: {value}\n")
+        if value in ("0", "50", "100"):
+            assert Config.load(path).tts.remote.startup_buffer_ms == int(value)
+        else:
+            with pytest.raises(ConfigError, match="startup_buffer_ms"):
+                Config.load(path)
 
 
 def test_streams_before_done_and_serializes_short_followup_without_edge_deps(monkeypatch):
