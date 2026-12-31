@@ -210,6 +210,9 @@ class DialogSession:
         p, cfg = self.pipe, self.cfg
         router = getattr(p.responder, "router", None)
         memory = cfg.live.memory if cfg.uses_live and cfg.live.memory.enabled else None
+        voice = cfg.tts.voice
+        if cfg.tts.backend == "remote":
+            voice = cfg.tts.remote.voice or "远端默认音色"
         return {
             "type": "hello",
             "models": p.detector.names,
@@ -225,7 +228,7 @@ class DialogSession:
             "short_hours": memory.short_hours if memory else 0,
             "barge_in": bool((p.live or cfg.hybrid_enabled) and cfg.live.barge_in),
             "tts": p.tts is not None,
-            "tts_voice": cfg.tts.voice if p.tts is not None else "",
+            "tts_voice": voice if p.tts is not None else "",
             "intents": len(router.rules.intents) if router is not None else 0,
             "llm": bool(router is not None and getattr(router, "llm", None)),
             "brain": getattr(p.responder, "brain", None) is not None,

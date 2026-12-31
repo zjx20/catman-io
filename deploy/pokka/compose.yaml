@@ -1,0 +1,24 @@
+name: catman-tts
+services:
+  pokka:
+    build:
+      context: ../..
+      dockerfile: deploy/pokka/Dockerfile
+    image: catman-pokka:1.1-q8
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TTS_PORT:-8768}:8768"
+    environment:
+      CATMAN_IO_TTS_TOKEN: ${CATMAN_IO_TTS_TOKEN:-${CATMAN_IO_VOICE_TOKEN:-}}
+    command: ["--threads", "${TTS_THREADS:-2}", "--max-clients", "${TTS_MAX_CLIENTS:-4}"]
+    cpus: ${TTS_CPU_LIMIT:-0}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"

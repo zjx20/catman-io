@@ -15,6 +15,8 @@ from pathlib import Path
 import numpy as np
 from aiohttp import WSCloseCode, WSMsgType, web
 
+from catman_io.voice_protocol import MODEL_ID
+
 from . import SpeechRecognizer, Transcript
 from .cpu import resolve_threads
 from .protocol import (
@@ -47,12 +49,16 @@ def verify_model(root: Path) -> None:
             raise ValueError(f"{name} checksum mismatch, expected {MODEL}")
 
 
-def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) -> web.Application:
-    """模型由入口加载并预热，测试可以替换。每条连接最多挂一个任务，限制排队和内存。"""
+def make_app(
+    recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4, model_id: str = MODEL
+) -> web.Application:
+    """入口负责加载、预热并指定模型标识。健康检查和每次识别都报告同一个标识。"""
     if not token or max_clients < 1:
         raise ValueError("token and a positive max_clients are required")
+    if not MODEL_ID.fullmatch(model_id) or token in model_id:
+        raise ValueError("invalid ASR model id")
     bearer = f"Bearer {token}".encode("ascii")
-    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sensevoice")
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-asr")
     active = 0
     stopping = False
     sockets: set[web.WebSocketResponse] = set()
@@ -79,7 +85,7 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
         text = tr.text if any(c.isalnum() for c in tr.text) else ""
         return {
             "op": "result",
-            "model": MODEL,
+            "model": model_id,
             "samples": len(audio),
             "language": tr.language if text and tr.language in LANGUAGES else "unknown",
             "text": text,
@@ -180,7 +186,7 @@ def make_app(recognizer: SpeechRecognizer, token: str, *, max_clients: int = 4) 
             active -= 1
 
     async def health(request: web.Request) -> web.Response:
-        return web.json_response({"status": "ok", "model": MODEL})
+        return web.json_response({"status": "ok", "model": model_id})
 
     app = web.Application(client_max_size=MAX_SAMPLES * 2 + 1, handler_args={"auto_decompress": False})
     app.on_shutdown.append(shutdown)

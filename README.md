@@ -10,14 +10,14 @@
   其他有效语音交给 Gemini Live 听原声，后续免唤醒对话直接流给同一 Live 会话。
 - **Gemini 4 Live 粤语沉浸模式**适合内存紧张的小主机。唤醒后边听边发送原声，普通话指令先教粤语说法，
   收到粤语指令再调用本机工具。本机追问参数时，可以直接用普通话补答，例如「三分钟」。
-  支持插话和连续调用工具，回复用 Edge TTS 的香港粤语音色播放。
+  支持插话和连续调用工具。默认用 Edge TTS 的香港粤语音色，也可换用[自建合成服务](deploy/voice/README.md)。
 - **转写与规则模式**可用本地 SenseVoice / WeNet 或 [VPS 上的 SenseVoice](deploy/sensevoice/README.md)。
   转写后在本机匹配 YAML 规则，按需接入文本模型和 catman。VPS 不可用时可以自动切换到 Gemini Live。
 
 ```
 拾音设备 ─► 采集(16 kHz · 80 ms/帧) ─► 唤醒词「小貓人」 ─► 端点检测(silero VAD) ─► 粤语识别(SenseVoice)
                                                                                         │
-              扬声器 ◄─ 粤语合成(edge-tts) ◄─ 应答 ◄─┬─ ① 规则（YAML，零延迟）◄──────────┘
+              扬声器 ◄─ 合成(Edge / 远端) ◄─ 应答 ◄─┬─ ① 规则（YAML，零延迟）◄──────────┘
                  ▲                                  ├─ ② LLM function calling（约 1 s）
                  │                                  ├─ ③ 对话模型（流式）
               提示音、打断、免唤醒跟进               └─ delegate → catman（结果走微信）
@@ -34,7 +34,7 @@
 | `catman_io.intent` | 三层意图：规则 → LLM → 落空；归一化、槽位、回归用例 | ✅ |
 | `catman_io.actions` | 内置动作（報時 / 計時 / 音量 / 天氣…）与通用 http 动作 | ✅ |
 | `catman_io.brain` | 对话模型（OpenAI 兼容端点，流式，短期记忆）；catman 客户端 | ✅ |
-| `catman_io.tts` | edge-tts 粤语合成、可打断的扬声器、提示音 | ✅ |
+| `catman_io.tts` | Edge 或远端流式合成、可打断的扬声器、提示音 | ✅ |
 | `catman_io.dialog` / `pipeline` | 对话状态机与整条流水线（`catman-io run`） | ✅ |
 | `catman_io.journal` / `api` | 回合日志、bad case 标记、复盘包、给 catman 的 HTTP API | ✅ |
 | `catman_io.webdemo` | 浏览器页面：测唤醒词、收集录音样本；对话 demo 页用浏览器麦克风与扬声器跑整条管线 | ✅ |
@@ -97,6 +97,28 @@ catman-io run -c config.remote.yaml
 两端都不可用时，本机播放「而家連唔到語音助手，等陣再試吖。」无需联网合成。
 已有配置需显式加上 `asr.remote.fallback_to_live: true`，保持 `live.enabled: false`。
 将 `asr.remote.fallback_to_live` 设为 `false` 可关闭故障切换。[触发条件、超时与日志](deploy/sensevoice/README.md#故障切换)
+
+### 在 VPS 上部署粤语语音合成
+
+已有 ASR 服务时运行 `./deploy/pokka/up` 单独部署 Pokka。在新 VPS 上可用 `./deploy/voice/up`
+[同时启动 SenseVoice 和 Pokka](deploy/voice/README.md)。两个服务分容器运行，默认端口分别为 8767 和 8768。
+
+Pokka 使用粤语 `yue` 和女声 `ko-f`，按包返回 16 kHz 单声道音频。见[部署、生成试听 WAV 和 WebSocket 协议](deploy/pokka/README.md)。
+设备上设 `tts.backend: remote` 后，规则、闹钟和 Live 回复都通过同一条合成长连接逐句播报。
+可以单独配置 `tts.remote.url`，也可以用[统一发现配置](config.voice.yaml)让设备通过一个受信网关取得两条直连地址。
+后者需要网关实现 [Voice 发现协议](deploy/voice/README.md#统一发现)。默认仍用 Edge。
+
+```sh
+pip install -e ".[remote,audio]"
+export CATMAN_IO_VOICE_TOKEN_FILE=/mnt/usb/catman-io/voice.token  # 文件只有令牌本身
+# 先在 config.voice.yaml 里替换网关地址
+catman-io say -c config.voice.yaml -o demo.wav '早晨呀。今日想學邊句廣東話呀？'
+catman-io asr -c config.voice.yaml demo.wav
+catman-io run -c config.voice.yaml
+```
+
+服务端可按相同协议更换识别或合成提供方，设备按发现结果核对模型标识。
+远程 TTS 默认只把确定要说的文字发给所选服务。`tts.remote.fallback_to_edge` 默认关闭，开启后需再装 `[tts]`。
 
 ### 让 SenseVoice 处理常用指令，Gemini Live 接手对话
 
@@ -166,7 +188,7 @@ catman-io run -c config.yaml
 一句「查天气」从说完到听见第一个字，大头在端点检测的尾静音（0.6 s）、识别（取决于 CPU 和句长）和
 合成首包，不在意图判断。所以：
 
-- 规则命中后直接执行动作，固定短语启动时预先合成进缓存；
+- 规则命中后直接执行动作，使用 Edge 时会在启动阶段预先合成固定短语并缓存；
 - 只有规则没中才问 LLM，一次 function calling，超时（默认 4 s）就落到对话模型；
 - 对话模型流式回答，第一句到了就开口；思考超过 1.5 s 先给一声提示音；
 - 回答完后几秒是免唤醒的跟进窗口，播报中随时可用唤醒词打断。

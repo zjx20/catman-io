@@ -1,0 +1,25 @@
+# 用一份地址和凭据连接远程识别与合成。先替换网关地址，设置 CATMAN_IO_VOICE_TOKEN 或同名 _FILE。
+# 固定 VPS 或 SSH 隧道可用独立地址，见 deploy/voice/README.md。
+data_dir: data/voice
+voice:
+  discovery_url: https://gateway.example.com/voice/endpoint
+  token_env: CATMAN_IO_VOICE_TOKEN
+asr:
+  backend: remote
+  remote:
+    early_ms: 200
+    timeout: 4.0
+    require_cantonese: true
+    live_on_miss: false      # 同意将未命中的语音交给 Gemini Live 时开启
+    fallback_to_live: false  # 同意将 ASR 故障时的语音交给 Gemini Live 时开启
+tts:
+  backend: remote
+  remote:
+    lang: yue
+    voice: ""                # 服务端默认音色，随附 Pokka 为 ko-f
+    fallback_to_edge: false  # 开启后，出声前暂时不可用时可将此句文本发给 Edge
+api:
+  enabled: false
+journal:
+  enabled: false
+  save_audio: false

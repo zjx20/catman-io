@@ -1,0 +1,25 @@
+#!/bin/sh
+# 合部署使用自己目录的凭据。外部已提供的令牌不抄到磁盘。
+set -eu
+cd "$(dirname "$0")"
+new_token() {
+    value=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#value}" -eq 64 ]
+    printf '%s=%s\n' "$1" "$value"
+}
+if [ ! -e .env ] && [ -z "${CATMAN_IO_VOICE_TOKEN:-}" ] &&
+    { [ -z "${CATMAN_IO_TTS_TOKEN:-}" ] || [ -z "${CATMAN_IO_ASR_TOKEN:-}" ]; }; then
+    umask 077
+    set -C
+    (
+        if [ -z "${CATMAN_IO_ASR_TOKEN:-}${CATMAN_IO_TTS_TOKEN:-}" ]; then
+            new_token CATMAN_IO_VOICE_TOKEN
+        elif [ -z "${CATMAN_IO_ASR_TOKEN:-}" ]; then
+            new_token CATMAN_IO_ASR_TOKEN
+        else
+            new_token CATMAN_IO_TTS_TOKEN
+        fi
+    ) > .env
+    echo 'Created deploy/voice/.env. Keep this file private.'
+fi
+exec docker compose up -d --build --wait

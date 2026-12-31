@@ -1,0 +1,5 @@
+aiohttp==3.14.3
+numpy==2.6.0
+scipy==1.18.1
+soxr==1.2.0
+pokka-tts==1.2.0

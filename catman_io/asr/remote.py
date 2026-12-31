@@ -14,17 +14,11 @@ import numpy as np
 
 from catman_io.audio.frames import SAMPLE_RATE
 from catman_io.config import RemoteAsrConfig
+from catman_io.voice import RemoteError, RemoteUnavailable, VoiceDiscovery, io_timeout, safe_error
 
 from . import Transcript
 from .protocol import LANGUAGES, MAX_PREVIEWS, MAX_SAMPLES, MIN_SAMPLES, MODEL
-from .remote_transport import (
-    Connection,
-    RemoteError,
-    RemoteTransport,
-    RemoteUnavailable,
-    io_timeout,
-    safe_error,
-)
+from .remote_transport import Connection, RemoteTransport
 
 if TYPE_CHECKING:
     from catman_io.vad.endpoint import Endpointer
@@ -39,7 +33,7 @@ def _audio(audio: np.ndarray | None) -> memoryview:
     return memoryview(np.ascontiguousarray(audio, dtype="<i2")).cast("B")
 
 
-def _parse(data: bytes | str, samples: int, transport: RemoteTransport) -> Transcript:
+def _parse(data: bytes | str, model: str, samples: int, transport: RemoteTransport) -> Transcript:
     try:
         result = json.loads(data)
     except (ValueError, RecursionError):
@@ -53,7 +47,6 @@ def _parse(data: bytes | str, samples: int, transport: RemoteTransport) -> Trans
     ms = result.get("inference_ms")
     if (
         result.get("op") != "result"
-        or result.get("model") != MODEL
         or type(result.get("samples")) is not int
         or result["samples"] != samples
         or not isinstance(result.get("text"), str)
@@ -65,18 +58,23 @@ def _parse(data: bytes | str, samples: int, transport: RemoteTransport) -> Trans
     ):
         raise RemoteError("invalid ASR response")
     text = result["text"]
-    transport.check_public(text)
+    transport.auth.check_public(text, "ASR")
     return Transcript(
-        text, raw=text, language=result["language"], elapsed=ms / 1000, duration=samples / SAMPLE_RATE
+        text,
+        raw=text,
+        language=result["language"],
+        elapsed=ms / 1000,
+        duration=samples / SAMPLE_RATE,
+        model=transport.auth.model(result.get("model"), model),
     )
 
 
 class RemoteRecognizer:
     """对话启动时调用 start，退出时 close。帧线程只投递单句任务，独立的 transcribe 走 HTTP。"""
 
-    def __init__(self, cfg: RemoteAsrConfig):
+    def __init__(self, cfg: RemoteAsrConfig, *, directory: VoiceDiscovery | None = None):
         self.cfg = cfg
-        self.transport = RemoteTransport(cfg)
+        self.transport = RemoteTransport(cfg, directory)
         self.retry_http = True  # 直接切换 Live 时禁用隐式 HTTP 补发
         self.current: RemoteStream | None = None
         self._closed = False
@@ -131,13 +129,12 @@ class RemoteRecognizer:
 
         async def post() -> Transcript:
             try:
-                data = await self.transport.post(pcm)
-                return _parse(data, len(pcm) // 2, self.transport)
+                return _parse(*await self.transport.post(pcm), len(pcm) // 2, self.transport)
             except Exception as exc:
                 url = self.transport.fallback(safe_error(exc), retry_http=True, streaming=False)
                 if not url:
                     raise
-            return _parse(await self.transport.post(pcm, url), len(pcm) // 2, self.transport)
+            return _parse(*await self.transport.post(pcm, url), len(pcm) // 2, self.transport)
 
         try:
             if self.transport.loop is None:
@@ -159,6 +156,7 @@ class RemoteStream:
         self.owner = owner
         self.generation = generation
         self.previews = 0
+        self.model = "" if owner.transport.directory else MODEL
         self.reused = self.ready = self.fallback = False
         self._samples = self._requested = 0
         self._final: np.ndarray | None = None
@@ -223,7 +221,7 @@ class RemoteStream:
 
     def stats(self, transcript: Transcript | None = None) -> dict:
         return {
-            "model": MODEL,
+            "model": transcript.model if transcript else self.model,
             "previews": self.previews,
             "reused": self.reused,
             "ready_at_endpoint": self.reused and self.ready,
@@ -237,6 +235,7 @@ class RemoteStream:
             link = None
             try:
                 link = await transport.connection()
+                self.model = link.endpoint.model
                 tr = await self._stream(link)
             except asyncio.CancelledError:
                 if link is not None:
@@ -259,7 +258,7 @@ class RemoteStream:
                 if remaining <= 0 or self._result.cancelled():
                     raise RemoteUnavailable("ASR timeout") from None
                 async with io_timeout(remaining):
-                    tr = _parse(await transport.post(pcm, url), len(pcm) // 2, transport)
+                    tr = _parse(*await transport.post(pcm, url), len(pcm) // 2, transport)
                 if self._result.set_running_or_notify_cancel():
                     self._result.set_result(tr)
                 return
@@ -302,7 +301,7 @@ class RemoteStream:
                 self.previews += 1
                 samples = item
             data = await link.request({"op": "recognize", "samples": samples})
-            candidate = _parse(data, samples, self.owner.transport)
+            candidate = _parse(data, self.model, samples, self.owner.transport)
             if item is None:
                 return candidate
             self.ready = self._final is None

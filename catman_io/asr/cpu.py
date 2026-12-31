@@ -1,4 +1,4 @@
-"""为 SenseVoice 推理选择线程数，同时考虑进程亲和性和容器 CPU 配额。"""
+"""为语音推理选择线程数，同时考虑进程亲和性和容器 CPU 配额。"""
 
 from __future__ import annotations
 
@@ -46,13 +46,13 @@ def _quota_cpus(root: Path, membership: Path) -> int | None:
     return min(limits, default=None)
 
 
-def resolve_threads(value: str) -> int:
+def resolve_threads(value: str, *, env: str = "ASR_THREADS") -> int:
     """显式线程数原样保留。auto 在启动时按可用逻辑 CPU 数选择，至少一个。"""
     value = value.strip().lower()
     if value != "auto":
         threads = int(value) if value.isdecimal() else 0
         if threads < 1:
-            raise ValueError("--threads / ASR_THREADS must be 'auto' or a positive integer")
+            raise ValueError(f"--threads / {env} must be 'auto' or a positive integer")
         return threads
     try:
         count = len(os.sched_getaffinity(0))

@@ -85,6 +85,8 @@ docker compose down
 
 ## 2. 在 Catman 设备上连通服务
 
+下文介绍独立部署和原有的 ASR 发现接口。与 TTS 一起使用时也可采用 [Voice 统一发现](../voice/README.md#统一发现)，在设备上设置 `voice.discovery_url` 和 `voice.token_env`。两种发现模式只能选一种。统一发现模式仅使用显式配置的 `asr.remote.fallback_url` 做 HTTP 兜底。
+
 **方案 A，SSH 隧道。** 适合先试用，无需向外开放 8767。假设 VPS 上解压到了
 `~/catman-sensevoice`，设备上的项目数据放在 `/mnt/usb/catman-io`。按实际路径调整。
 用 SSH 读取自动生成的那一行密钥，客户端的令牌文件只含值。

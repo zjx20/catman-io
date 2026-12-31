@@ -1,0 +1,12 @@
+#!/bin/sh
+# 独立部署 TTS。已有 ASR 不会被本项目重建。
+set -eu
+cd "$(dirname "$0")"
+if [ ! -e .env ] && [ -z "${CATMAN_IO_TTS_TOKEN:-}${CATMAN_IO_VOICE_TOKEN:-}" ]; then
+    umask 077
+    token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#token}" -eq 64 ]
+    (set -C; printf 'CATMAN_IO_TTS_TOKEN=%s\n' "$token" > .env)
+    echo 'Created deploy/pokka/.env. Keep this file private.'
+fi
+exec docker compose up -d --build --wait

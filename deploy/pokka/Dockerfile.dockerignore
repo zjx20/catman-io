@@ -1,0 +1,14 @@
+**
+!deploy/pokka/requirements.txt
+!deploy/pokka/probe.py
+!catman_io/__init__.py
+!catman_io/voice_protocol.py
+!catman_io/audio/__init__.py
+!catman_io/audio/frames.py
+!catman_io/asr/__init__.py
+!catman_io/asr/cpu.py
+!catman_io/tts/__init__.py
+!catman_io/tts/protocol.py
+!catman_io/tts/pokka_model.py
+!catman_io/tts/pokka.py
+!catman_io/tts/server.py

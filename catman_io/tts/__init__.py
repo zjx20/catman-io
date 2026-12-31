@@ -1,6 +1,7 @@
 """粤语语音合成（TTS）与念稿前的文本处理。
 
 - :class:`EdgeTTS`（``edge.py``）：edge-tts 的 zh-HK 音色，联网、免费；按句合成、缓存固定短语。
+- :class:`RemoteTTS`（``remote.py``）：通过 Voice v1 长连接接收分块 PCM。
 - :func:`clean_for_speech`：把 markdown / 链接 / emoji 去掉、限长，并改写唤醒词避免自己把自己叫醒。
 - :func:`split_sentences`：按句切开给 TTS，第一句到了就能开口。
 """
@@ -8,13 +9,16 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections.abc import Callable
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
 
 if TYPE_CHECKING:
     from catman_io.config import Config
+    from catman_io.voice import VoiceDiscovery
 
 SENTENCE_END = "。！？!?；;\n"
 SOFT_BREAK = "，,、：:"
@@ -36,6 +40,22 @@ _EMPHASIS = re.compile(r"\*\*|__|(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)")
 class Synthesizer(Protocol):
     def synthesize(self, text: str) -> np.ndarray:
         """文本 → 16 kHz int16 单声道 PCM。"""
+
+
+@runtime_checkable
+class StreamingSynthesizer(Synthesizer, Protocol):
+    """可预连、打断的流式后端。帧线程只管理生命周期，worker 逐句提交。"""
+
+    def start(self) -> None: ...
+    def cancel(self) -> None: ...
+    def close(self) -> None: ...
+    def synthesize(
+        self,
+        text: str,
+        *,
+        on_audio: Callable[[np.ndarray], None] | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> np.ndarray: ...
 
 
 def clean_for_speech(text: str, *, max_chars: int = 300) -> str:
@@ -78,11 +98,24 @@ def _flush(buf: list[str], out: list[str]) -> None:
         out.append(s)
 
 
-def create_synthesizer(cfg: Config) -> Synthesizer | None:
+def create_synthesizer(cfg: Config, *, directory: VoiceDiscovery | None = None) -> Synthesizer | None:
     if cfg.tts.backend == "none":
         return None
+    if cfg.tts.backend == "remote":
+        from catman_io.voice import VoiceDiscovery
+
+        from .remote import RemoteTTS
+
+        if directory is None and cfg.voice.discovery_url:
+            directory = VoiceDiscovery(cfg.voice)
+        fallback = _edge(cfg, fallback=True) if cfg.tts.remote.fallback_to_edge else None
+        return RemoteTTS(cfg.tts, directory=directory, fallback=fallback)
     if cfg.tts.backend != "edge":
         raise ValueError(f"unknown tts backend {cfg.tts.backend!r}")
+    return _edge(cfg)
+
+
+def _edge(cfg: Config, *, fallback: bool = False):
     if any(find_spec(name) is None for name in ("edge_tts", "soundfile", "scipy")):
         raise RuntimeError("missing Edge TTS dependencies: pip install 'catman-io[tts]'")
     from .edge import EdgeTTS
@@ -91,9 +124,10 @@ def create_synthesizer(cfg: Config) -> Synthesizer | None:
         cfg.tts.voice,
         rate=cfg.tts.rate,
         pitch=cfg.tts.pitch,
-        cache_dir=cfg.tts_cache_dir,
+        cache_dir=None if fallback else cfg.tts_cache_dir,
+        retries=0 if fallback else 2,
         timeout=cfg.tts.timeout,
     )
 
 
-__all__ = ["Synthesizer", "clean_for_speech", "create_synthesizer", "split_sentences"]
+__all__ = ["StreamingSynthesizer", "Synthesizer", "clean_for_speech", "create_synthesizer", "split_sentences"]

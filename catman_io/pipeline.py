@@ -49,7 +49,7 @@ from catman_io.dialog import (
     TurnEnded,
     TurnFailed,
 )
-from catman_io.tts import Synthesizer, clean_for_speech, split_sentences
+from catman_io.tts import StreamingSynthesizer, Synthesizer, clean_for_speech, split_sentences
 from catman_io.tts.earcons import earcon, unavailable_audio
 from catman_io.tts.speaker import Speaker
 from catman_io.vad import SileroVAD
@@ -167,6 +167,7 @@ class VoicePipeline:
         self.asr = asr
         self.remote = asr if isinstance(asr, RemoteRecognizer) and live is None else None
         self.tts = tts
+        self.streaming_tts = tts if isinstance(tts, StreamingSynthesizer) else None
         self.on_turn = on_turn
         self.on_status = on_status
         self.stop_source = stop_source
@@ -233,6 +234,8 @@ class VoicePipeline:
         try:
             if self.remote:
                 self.remote.start()
+            if self.streaming_tts:
+                self.streaming_tts.start()
             if self.api is not None:
                 self.api.start()
             for frame in self.frames:
@@ -334,6 +337,8 @@ class VoicePipeline:
                 self._fallback_live.cancel(cmd.turn)
             self.responder.cancel()
             self.speaker.stop()
+            if self.streaming_tts:
+                self.streaming_tts.cancel()
         elif isinstance(cmd, StopSpeaking):
             self.speaker.stop()
         elif isinstance(cmd, TurnEnded):
@@ -368,6 +373,8 @@ class VoicePipeline:
                 self.speaker.stop()
         if self.remote:
             self.remote.close()
+        if self.streaming_tts:
+            self.streaming_tts.close()
         self.jobs.put(None)
         self._worker.join(timeout=5.0)
         self.speaker.wait(timeout=2.0)
@@ -433,8 +440,17 @@ class VoicePipeline:
     def _speak_for(self, turn: Turn) -> Callable[[str], bool]:
         def speak(text: str) -> bool:
             spoke = False
+
+            def play(pcm: np.ndarray) -> None:
+                nonlocal spoke
+                if turn.cancelled.is_set() or not self.speaker.say(pcm, gen=turn.gen):
+                    raise asyncio.CancelledError
+                if not spoke:
+                    self.events.put(ReplyStarted(turn.id))
+                    spoke = True
+
             for sentence in split_sentences(clean_for_speech(text)):
-                if turn.cancelled.is_set():
+                if turn.cancelled.is_set() or turn.info.get("tts_failed"):
                     break
                 turn.info.setdefault("reply_text", "")
                 if self.tts is None:
@@ -445,15 +461,22 @@ class VoicePipeline:
                     spoke = True
                     continue
                 t0 = time.perf_counter()
-                pcm = self.tts.synthesize(sentence)
-                turn.info.setdefault("tts_seconds", 0.0)
-                turn.info["tts_seconds"] += time.perf_counter() - t0
-                if not self.speaker.say(pcm, gen=turn.gen):
+                try:
+                    if self.streaming_tts:
+                        self.streaming_tts.synthesize(sentence, on_audio=play, cancelled=turn.cancelled)
+                    else:
+                        play(self.tts.synthesize(sentence))
+                except asyncio.CancelledError:
                     break
+                except RemoteError as exc:
+                    if not turn.cancelled.is_set():
+                        log.warning("turn %s: %s", turn.id, exc)
+                        # 动作可能已经完成。播报失败不重新进入应答器，也不重播半句。
+                        turn.info.update(tts_failed=True, error=str(exc))
+                    break
+                finally:
+                    turn.info["tts_seconds"] = turn.info.get("tts_seconds", 0.0) + time.perf_counter() - t0
                 turn.info["reply_text"] += sentence
-                if not spoke:
-                    self.events.put(ReplyStarted(turn.id))
-                spoke = True
             return spoke
 
         return speak
@@ -638,7 +661,11 @@ class VoicePipeline:
         self.speaker.wait(timeout=120.0)
         if turn.cancelled.is_set():
             return
-        if (self.live or turn.info.get("live_fallback")) and turn.kind == "voice" and turn.info.get("error"):
+        if turn.info.get("tts_failed"):
+            self.events.put(TurnFailed(turn.id, turn.info["error"]))
+        elif (
+            (self.live or turn.info.get("live_fallback")) and turn.kind == "voice" and turn.info.get("error")
+        ):
             announced = bool(turn.info.get("live_fallback") and turn.info.get("live_audio_started"))
             self.events.put(TurnFailed(turn.id, turn.info["error"], announced=announced))
         elif resp.ok or "reply_text" in turn.info:
@@ -709,12 +736,19 @@ def build_pipeline(
         vad_threshold=w.vad_threshold,
     )
     vad = SileroVAD(threads=cfg.vad.threads)
+    options = {}
+    if cfg.voice.discovery_url and (
+        (socket is None and cfg.asr.backend == "remote") or cfg.tts.backend == "remote"
+    ):
+        from catman_io.voice import VoiceDiscovery
+
+        options["directory"] = VoiceDiscovery(cfg.voice)
     asr = None
     if socket is None and cfg.asr.backend != "none":
         try:
             from catman_io.asr import create_recognizer
 
-            asr = create_recognizer(cfg)
+            asr = create_recognizer(cfg, **options)
             if hasattr(asr, "warmup"):
                 asr.warmup()
         except Exception as e:  # noqa: BLE001
@@ -723,8 +757,10 @@ def build_pipeline(
             log.warning("asr disabled: %s", e)
     tts = None
     try:
-        tts = create_synthesizer(cfg)
+        tts = create_synthesizer(cfg, **options)
     except Exception as e:  # noqa: BLE001
+        if cfg.tts.backend == "remote":
+            raise
         log.warning("tts disabled: %s", e)
     if output is not None:
         pass

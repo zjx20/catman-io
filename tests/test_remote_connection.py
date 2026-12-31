@@ -12,7 +12,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from catman_io.asr import remote_transport
+from catman_io import voice_transport as remote_transport
 from catman_io.asr.protocol import CHUNK_BYTES, MIN_SAMPLES, MODEL, TOKEN_ENV
 from catman_io.asr.remote import RemoteError, RemoteRecognizer, RemoteUnavailable
 from catman_io.asr.server import make_app

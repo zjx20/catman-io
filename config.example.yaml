@@ -31,6 +31,10 @@ vad:                    # 端点检测：唤醒之后判断何时开口、何时
   followup_start_frames: 3
   followup_guard_ms: 400
 
+voice:                   # 可选。仅影响选择了 remote 的后端，完整示例见 config.voice.yaml
+  discovery_url: ""      # 如 https://gateway.example.com/voice/endpoint，不能同时配 asr.remote.discovery_url
+  token_env: CATMAN_IO_VOICE_TOKEN  # 统一发现与直连共用，支持同名 _FILE
+
 asr:
   backend: sensevoice   # sensevoice | wenet_yue | remote | none
   model: ""             # 空 = 该后端的默认模型；catman-io setup --list-asr 看可选
@@ -40,7 +44,7 @@ asr:
   use_itn: true
   remote:               # 仅 backend=remote 时使用；模型、语种和线程由服务端控制
     url: http://127.0.0.1:8767/v1/asr  # 本机或 SSH 隧道；直连 VPS 用 https://
-    discovery_url: ""   # 如 https://gateway.example.com/asr/endpoint，配置后忽略 url
+    discovery_url: ""   # 原有 ASR 独立发现，如 https://gateway.example.com/asr/endpoint
     fallback_url: null  # 固定入口的 HTTP 兜底，空串关闭。null 的选择顺序见 deploy/sensevoice/README.md
     token_env: CATMAN_IO_ASR_TOKEN     # 也可设 CATMAN_IO_ASR_TOKEN_FILE 指向密钥文件
     early_ms: 200       # 静音达此值且尾帧齐全就试算，0 关闭试算；断句仍由 VAD 决定
@@ -110,12 +114,20 @@ brain:
     timeout: 5.0
 
 tts:
-  backend: edge         # edge | none
+  backend: edge         # edge | remote | none
   voice: zh-HK-HiuMaanNeural   # zh-HK-HiuGaaiNeural / zh-HK-WanLungNeural（男声）
   rate: "+0%"
   pitch: "+0Hz"
   cache_dir: ""         # 空 = <data_dir>/cache/tts
   timeout: 10.0
+  remote:               # 只在 backend=remote 时使用，依赖 [remote]
+    url: http://127.0.0.1:8768/v1/tts  # 配置了 voice.discovery_url 就忽略 url 和 token_env
+    token_env: CATMAN_IO_TTS_TOKEN     # 也可用 CATMAN_IO_TTS_TOKEN_FILE
+    lang: yue
+    voice: ""           # 空 = 服务端默认音色，随附 Pokka 默认 ko-f
+    first_audio_timeout: 2.0  # 首个非空音频包的等待时间，秒
+    packet_timeout: 2.0       # 后续音频包或结束事件的等待时间，秒
+    fallback_to_edge: false   # 允许远端暂不可用且本句尚未出声时发给 Edge，需额外安装 [tts]
 
 speaker:
   volume: 0.8           # 0 到 1；「大聲啲 / 細聲啲」改的就是它

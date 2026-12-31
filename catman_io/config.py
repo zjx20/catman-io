@@ -64,6 +64,18 @@ class VadConfig:
 
 
 @dataclass
+class VoiceConfig:
+    """可选的统一发现入口。只供选了 remote 的后端使用。"""
+
+    discovery_url: str = ""
+    token_env: str = "CATMAN_IO_VOICE_TOKEN"
+
+    def __post_init__(self) -> None:
+        if not self.token_env:
+            raise ConfigError("voice.token_env must not be empty")
+
+
+@dataclass
 class RemoteAsrConfig:
     """设备复用一条识别连接，可通过固定入口发现当前实例。"""
 
@@ -78,8 +90,8 @@ class RemoteAsrConfig:
     live_on_miss: bool = False  # 混合模式：非粤语或规则未命中的有效语音也交给 Live
 
     def __post_init__(self) -> None:
-        if not (self.url or self.discovery_url) or not self.token_env:
-            raise ConfigError("asr.remote requires token_env and either url or discovery_url")
+        if not self.token_env:
+            raise ConfigError("asr.remote.token_env must not be empty")
         if not 0 <= self.early_ms <= 60000:
             raise ConfigError("asr.remote.early_ms must be between 0 and 60000")
         if not 0 < self.timeout <= 60:
@@ -226,13 +238,33 @@ class BrainConfig:
 
 
 @dataclass
+class RemoteTtsConfig:
+    """合成协议只指定语言和可选的音色。具体引擎由服务端选择。"""
+
+    url: str = "http://127.0.0.1:8768/v1/tts"
+    token_env: str = "CATMAN_IO_TTS_TOKEN"
+    lang: str = "yue"
+    voice: str = ""  # 使用服务端默认音色
+    first_audio_timeout: float = 2.0
+    packet_timeout: float = 2.0
+    fallback_to_edge: bool = False  # 仅在未出声且远端暂不可用时，允许把回复文本发给 Edge
+
+    def __post_init__(self) -> None:
+        if not self.token_env or not self.lang.strip():
+            raise ConfigError("tts.remote requires token_env and lang")
+        if not (0 < self.first_audio_timeout <= 60 and 0 < self.packet_timeout <= 60):
+            raise ConfigError("invalid tts.remote.first_audio_timeout or packet_timeout")
+
+
+@dataclass
 class TtsConfig:
-    backend: str = "edge"  # edge | none
+    backend: str = "edge"  # edge | remote | none
     voice: str = "zh-HK-HiuMaanNeural"
     rate: str = "+0%"
     pitch: str = "+0Hz"
     cache_dir: str = ""  # 空 = <data_dir>/cache/tts
     timeout: float = 10.0
+    remote: RemoteTtsConfig = field(default_factory=RemoteTtsConfig)
 
 
 @dataclass
@@ -299,6 +331,17 @@ class Config:
     journal: JournalConfig = field(default_factory=JournalConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
     actions: ActionsConfig = field(default_factory=ActionsConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+
+    def __post_init__(self) -> None:
+        if self.voice.discovery_url and self.asr.remote.discovery_url:
+            raise ConfigError("choose either voice.discovery_url or asr.remote.discovery_url")
+        if not (self.voice.discovery_url or self.asr.remote.discovery_url or self.asr.remote.url):
+            raise ConfigError("asr.remote requires a URL or discovery")
+        if self.tts.backend == "remote" and not (self.voice.discovery_url or self.tts.remote.url):
+            raise ConfigError("tts.remote requires a URL or voice.discovery_url")
+        if self.tts.backend == "remote" and not 0 < self.tts.timeout <= 300:
+            raise ConfigError("tts.timeout must be positive and at most 300 seconds")
 
     @classmethod
     def load(cls, path: str | Path | None) -> Config:

@@ -2,7 +2,7 @@
 # 在 VPS 运行。密钥只在首次启动时生成，升级和重启沿用原值。
 set -eu
 cd "$(dirname "$0")"
-if [ ! -e .env ] && [ -z "${CATMAN_IO_ASR_TOKEN:-}" ]; then
+if [ ! -e .env ] && [ -z "${CATMAN_IO_ASR_TOKEN:-}${CATMAN_IO_VOICE_TOKEN:-}" ]; then
     umask 077
     token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     [ "${#token}" -eq 64 ]

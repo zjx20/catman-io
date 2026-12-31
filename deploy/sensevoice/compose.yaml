@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:${ASR_PORT:-8767}:8767"
     environment:
-      CATMAN_IO_ASR_TOKEN: ${CATMAN_IO_ASR_TOKEN:?Run ./up or provide CATMAN_IO_ASR_TOKEN}
+      CATMAN_IO_ASR_TOKEN: ${CATMAN_IO_ASR_TOKEN:-${CATMAN_IO_VOICE_TOKEN:-}}
     command: ["--threads", "${ASR_THREADS:-auto}", "--max-clients", "${ASR_MAX_CLIENTS:-4}"]
     cpus: ${ASR_CPU_LIMIT:-0}
     read_only: true

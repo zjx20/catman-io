@@ -28,7 +28,7 @@ dependencies = [
 audio = ["sounddevice>=0.4.6", "scipy>=1.10"]
 # 粤语语音识别（sherpa-onnx 自带 onnxruntime；模型另用 catman-io setup --asr 下载）
 asr = ["sherpa-onnx>=1.10"]
-# VPS SenseVoice 客户端，和 Live / demo 共用 aiohttp
+# 远程 ASR / TTS 及统一发现客户端，和 Live / demo 共用 aiohttp
 remote = ["aiohttp>=3.9"]
 # 粤语语音合成（edge-tts 联网合成，soundfile 解码 MP3）
 tts = ["edge-tts>=7.4.2", "soundfile>=0.12", "scipy>=1.10"]
@@ -49,6 +49,7 @@ train = [
 dev = [
   "pytest>=7",
   "ruff>=0.4",
+  "soxr>=1.0",  # VPS TTS 的流式重采样测试，设备端不需要
   "soundfile>=0.12",
   "scipy>=1.10",
   "aiohttp>=3.9",

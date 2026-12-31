@@ -1,6 +1,7 @@
 **
 !deploy/sensevoice/requirements.txt
 !catman_io/__init__.py
+!catman_io/voice_protocol.py
 !catman_io/audio/__init__.py
 !catman_io/audio/frames.py
 !catman_io/asr/__init__.py

@@ -518,11 +518,15 @@ def cmd_say(args) -> int:
     """合成一段粤语并播放（或写 WAV），顺带看首句延迟。"""
     import numpy as np
 
-    from catman_io.tts import clean_for_speech, create_synthesizer, split_sentences
+    from catman_io.tts import StreamingSynthesizer, clean_for_speech, create_synthesizer, split_sentences
+    from catman_io.voice import RemoteError
 
     cfg = Config.load(args.config)
     if args.voice:
-        cfg.tts.voice = args.voice
+        if cfg.tts.backend == "remote":
+            cfg.tts.remote.voice = args.voice
+        else:
+            cfg.tts.voice = args.voice
     if args.rate:
         cfg.tts.rate = args.rate
     if args.pitch:
@@ -547,19 +551,31 @@ def cmd_say(args) -> int:
         speaker.set_gen(1)
     pieces = []
     t_start = time.perf_counter()
-    for s in sentences:
-        pcm = tts.synthesize(s)
-        stamp = f"+{time.perf_counter() - t_start:5.2f}s"
-        cached = " (cached)" if getattr(tts, "last_fetch_seconds", 1.0) == 0.0 else ""
-        print(f"{stamp} {len(pcm) / 16000:5.2f}s audio{cached}: {s}")
+    streaming = tts if isinstance(tts, StreamingSynthesizer) else None
+    try:
+        for s in sentences:
+            if streaming and speaker:
+                pcm = streaming.synthesize(s, on_audio=lambda chunk: speaker.say(chunk, gen=1))
+            else:
+                pcm = tts.synthesize(s)
+                if speaker is not None:
+                    speaker.say(pcm, gen=1)
+                else:
+                    pieces.append(pcm)
+            stamp = f"+{time.perf_counter() - t_start:5.2f}s"
+            cached = " (cached)" if getattr(tts, "last_fetch_seconds", 1.0) == 0.0 else ""
+            print(f"{stamp} {len(pcm) / 16000:5.2f}s audio{cached}: {s}")
         if speaker is not None:
-            speaker.say(pcm, gen=1)
-        else:
-            pieces.append(pcm)
-    if speaker is not None:
-        speaker.wait()
-        speaker.close()
-    else:
+            speaker.wait()
+    except RemoteError as exc:
+        print(f"TTS failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if streaming:
+            streaming.close()
+        if speaker is not None:
+            speaker.close()
+    if args.output is not None:
         import wave
 
         with wave.open(str(args.output), "wb") as w:
@@ -696,9 +712,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("text", nargs="+")
     p.add_argument("-c", "--config", type=Path, help="YAML 配置")
     p.add_argument("-o", "--output", type=Path, help="不播放，写到这个 WAV")
-    p.add_argument("--voice", help="覆盖 tts.voice，例如 zh-HK-WanLungNeural")
-    p.add_argument("--rate", help="语速，例如 +10%%")
-    p.add_argument("--pitch", help="音高，例如 -20Hz")
+    p.add_argument("--voice", help="覆盖当前后端的音色，如 Edge 的 zh-HK-WanLungNeural 或远端的 ko-f")
+    p.add_argument("--rate", help="Edge 语速，例如 +10%%")
+    p.add_argument("--pitch", help="Edge 音高，例如 -20Hz")
     p.set_defaults(fn=cmd_say)
 
     p = sub.add_parser(

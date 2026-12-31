@@ -13,6 +13,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from catman_io.config import Config
+    from catman_io.voice import VoiceDiscovery
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Transcript:
     confidence: float | None = None
     elapsed: float = 0.0  # 识别耗时（秒）
     duration: float = 0.0  # 音频时长（秒）
+    model: str = ""  # 远端实际使用的模型标识
 
     @property
     def rtf(self) -> float:
@@ -34,7 +36,7 @@ class SpeechRecognizer(Protocol):
         """整段识别：16 kHz int16 单声道 → 文本。"""
 
 
-def create_recognizer(cfg: Config) -> SpeechRecognizer:
+def create_recognizer(cfg: Config, *, directory: VoiceDiscovery | None = None) -> SpeechRecognizer:
     """按配置建识别器。模型没下载时报错提示 ``catman-io setup --asr``，不会静默下载几百 MB。"""
     from .models import is_installed, model_path, resolve_model
 
@@ -42,9 +44,13 @@ def create_recognizer(cfg: Config) -> SpeechRecognizer:
     if a.backend == "none":
         raise RuntimeError("asr.backend is 'none'")
     if a.backend == "remote":
+        from catman_io.voice import VoiceDiscovery
+
         from .remote import RemoteRecognizer
 
-        return RemoteRecognizer(a.remote)
+        if directory is None and cfg.voice.discovery_url:
+            directory = VoiceDiscovery(cfg.voice)
+        return RemoteRecognizer(a.remote, directory=directory)
     model = resolve_model(a.backend, a.model)
     root = cfg.asr_model_dir
     if not is_installed(root, model):

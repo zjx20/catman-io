@@ -27,6 +27,7 @@ catman-io webdemo -c config.live.yaml                 # /dialog 用浏览器麦�
 catman-io asr -c config.remote.yaml 录音.wav           # HTTP 整句测试，远程服务见 deploy/sensevoice/
 catman-io run -c config.hybrid.yaml                   # 远程识别后匹配粤语规则，落空后由 Live 接管
 catman-io run -c config.remote.yaml --live-only       # 本次跳过 ASR，直接使用 Gemini Live
+catman-io say -c config.voice.yaml -o demo.wav '早晨呀。'  # 配好统一发现后单独验收远端 TTS
 pytest -q tests/test_gemini.py tests/test_live.py tests/test_live_memory.py  # 本机回环 WebSocket 和假事件，不用真实 API
 pytest -q tests/test_live_stress.py                   # 压测驱动的离线测试
 catman-io listen --wav tests/data/xxx.wav --no-asr    # 只跑唤醒 → 切句
@@ -68,7 +69,7 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
 - **远程 ASR** 选择 `asr.backend: remote`，客户端依赖 `[remote]`，服务独立部署，接口见
   `deploy/sensevoice/README.md`。只推送 `Endpointer.take_audio()`，收口补齐末帧。提前结果不进入规则、动作、
   日志或字幕，须等 `Transcribe` 确认是完全相同的一句。重新唤醒可能复用同一个 Turn，要检查端点代次。
-  `run`、`listen`、网页对话启动时调用 `RemoteRecognizer.start()`，退出时 `close()`。`remote_transport.py`
+  `run`、`listen`、网页对话启动时调用 `RemoteRecognizer.start()`，退出时 `close()`。`voice_transport.py`
   独占 I/O 线程、事件循环与长连接，空闲仍接收心跳。按句串行，采用最终结果后发送 `reset`，收到 `ready`
   才能发下一句，取消未完成的句子要丢弃该连接。配置 `discovery_url` 时，每次重连须重新发现直连地址。
   发现、HTTP 与 WebSocket 只用同一 Bearer，禁用代理和重定向。用 `pytest -q tests/test_remote_connection.py`
@@ -81,6 +82,12 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   `tutor` 模式跳过规则动作。接管后免唤醒跟进和插话直接流给 Live，重新唤醒或窗口结束恢复远端。
   空转写、鉴权或协议错误、取消、动作失败都不能触发切换。双端失败播随包的 `tts/unavailable.wav`，
   遵守回合 gen 与取消。回归用 `pytest -q tests/test_remote_fallback.py tests/test_webdemo.py`。
+- **Voice** 的 `voice.discovery_url` 是可选的外部网关。选用 `remote` 的 ASR 和 TTS 共用一个 `VoiceDiscovery`
+  和一个 Bearer，各自保持独立的 WebSocket。网关契约和服务端扩展见 `deploy/voice/README.md`。
+  旧 `asr.remote.discovery_url` 只接受原版 SenseVoice。统一发现时，模型标识与对应连接的发现结果核对。
+  `tts.backend: remote` 逐包播放，取消后等终态再复用，否则丢弃连接。`tts.remote.fallback_to_edge` 默认关闭，
+  只在明确启用、本句尚未提交音频且遇到临时故障时转发。设备无须安装推理库。测试用
+  `pytest -q tests/test_voice_discovery.py tests/test_remote_tts.py tests/test_tts_server.py`。
 - **Live**（`stream/gemini.py`、`bidi.py`、`session.py`、`tools.py`）在 `--live-only`（等效于 `--live`）、`live.enabled`
   或已启用的混合对话或故障切换首次接管时读取密钥。
   默认 `gemini-4-live` 走 BidiGenerateContent，`bidi.py` 把客户端和服务端消息转换成会话层事件。
@@ -88,7 +95,7 @@ python -m training.wakeword all --config training/wakeword/configs/siu_maau_jan.
   `api_key_env` 指向环境变量，其次读对应的 `*_FILE`，默认还可读当前目录的 `gemini-aistudio-apikey.txt` 原文。
   禁止输出密钥、请求头和原始服务端错误。Live 使用 `aiohttp`（`live` 扩展），遵守 HTTPS_PROXY 和 NO_PROXY。
   只发送端点已确认的 PCM，流式时收口补齐尾帧，不能发送 `wake_audio`。直接使用 Live 时待机只保活，达到
-  `idle_seconds` 断开。发完 `activity_end` 后不能自动重试动作。扬声器只播本机 TTS，模型的音频直接丢弃。
+  `idle_seconds` 断开。发完 `activity_end` 后不能自动重试动作。扬声器只播配置的 TTS，模型的音频直接丢弃。
   `max_turns: 0` 默认不按轮数换连接。Gemini 4 Live 使用服务端滑动窗口。
   `history_turns` 和 `history_chars` 管意外换连接时保留的文字。只保留已完成的轮次，
   临时断网保留历史，待机到期或结束会话清空。用量事件不含原始数据，不要把各轮 `promptTokenCount` 累加当作 TPM。
